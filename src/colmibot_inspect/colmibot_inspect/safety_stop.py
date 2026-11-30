@@ -14,6 +14,10 @@ Reglas (se evaluan 20 veces por segundo, con el reloj de la simulacion):
   3. Histeresis: frena a `stop_distance` y solo vuelve a dejar avanzar
      cuando TODOS los ToF marcan mas de `resume_distance`. Evita que el
      robot "tartamudee" (frena/avanza/frena) justo en el umbral.
+     Umbral por sensor: los laterales (`lateral_sensors`) usan umbrales
+     menores (`lateral_stop_distance` / `lateral_resume_distance`), porque
+     apuntan a 30 grados y en un pasillo angosto ven los postes de lado
+     (falso positivo medido en escenarioLab: right = 0.272 m junto al poste).
   4. Si la fuente de velocidad deja de publicar por mas de `cmd_timeout`
      s, se manda velocidad cero: el DiffDrive de Gazebo no tiene timeout y
      seguiria con la ultima orden para siempre.
@@ -49,6 +53,9 @@ class SafetyStop(Node):
         self.declare_parameter('sensors', ['center', 'left', 'right'])
         self.declare_parameter('stop_distance', 0.28)    # m: frena por debajo
         self.declare_parameter('resume_distance', 0.33)  # m: libera por encima
+        self.declare_parameter('lateral_sensors', ['left', 'right'])
+        self.declare_parameter('lateral_stop_distance', 0.20)    # m
+        self.declare_parameter('lateral_resume_distance', 0.25)  # m
         self.declare_parameter('range_timeout', 0.3)     # s sin datos de un ToF
         self.declare_parameter('cmd_timeout', 0.5)       # s sin ordenes -> cero
         self.declare_parameter('rate', 20.0)             # Hz del ciclo
@@ -59,6 +66,12 @@ class SafetyStop(Node):
         self.range_timeout = p('range_timeout')
         self.cmd_timeout = p('cmd_timeout')
         sensores = p('sensors')
+        laterales = p('lateral_sensors')
+        # Umbrales de cada sensor: nombre -> (frena, libera)
+        self.umbrales = {
+            n: ((p('lateral_stop_distance'), p('lateral_resume_distance'))
+                if n in laterales else (self.stop_distance, self.resume_distance))
+            for n in sensores}
 
         # Ultima lectura de cada ToF: nombre -> (rango, tiempo en que llego)
         self.lecturas = {n: (None, None) for n in sensores}
@@ -77,8 +90,7 @@ class SafetyStop(Node):
 
         self.create_timer(1.0 / p('rate'), self.ciclo)
         self.get_logger().info(
-            f'safety_stop activo: frena < {self.stop_distance} m, '
-            f'libera > {self.resume_distance} m, sensores {sensores}')
+            f'safety_stop activo, umbrales (frena, libera) por sensor: {self.umbrales}')
 
     def ahora(self):
         return self.get_clock().now().nanoseconds * 1e-9   # segundos (sim)
@@ -94,9 +106,10 @@ class SafetyStop(Node):
         t = self.ahora()
 
         # 1. Evaluar los sensores (umbral segun el estado: histeresis)
-        umbral = self.resume_distance if self.bloqueado else self.stop_distance
         motivos = {}
         for nombre, (rango, t_rango) in self.lecturas.items():
+            frena, libera = self.umbrales[nombre]
+            umbral = libera if self.bloqueado else frena
             edad = math.inf if t_rango is None else t - t_rango
             motivo = sensor_bloquea(rango, edad, umbral, self.range_timeout)
             if motivo:

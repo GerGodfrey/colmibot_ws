@@ -17,10 +17,14 @@ Reglas (se evaluan 20 veces por segundo, con el reloj de la simulacion):
      sin importar el modo y, si estaba en AUTO, pasa a MANUAL. Con false se
      libera pero sigue en MANUAL: volver a AUTO siempre es una decision humana.
   5. Volver a AUTO (/colmibot/resume_auto, Trigger) solo PIDE AUTO (no
-     alterna) y exige doble llave: humano + los 3 ToF frescos y > 0.33 m.
+     alterna) y exige doble llave: humano + los 3 ToF frescos y libres
+     (central > 0.33 m, laterales > 0.25 m; mismos umbrales que safety_stop).
   6. Pasar a MANUAL (/colmibot/request_manual, Trigger): lo llamara el
      inspector (paso 8). Mientras no exista, con `manual_on_obstacle`=true
      este nodo pasa solo a MANUAL si /safety/obstacle dura > `obstacle_hold` s.
+     La regla se "arma" hasta haber recibido datos de los 3 ToF: al arrancar
+     todo junto los sensores tardan y "sin datos" no debe mandar a MANUAL
+     (safety_stop sigue frenando mientras tanto).
 
 Publica /mode (std_msgs/String "AUTO"/"MANUAL") y /estop_active (Bool), ambos
 con QoS transient_local: quien se suscriba tarde recibe el ultimo valor.
@@ -59,7 +63,9 @@ class ModeManager(Node):
         self.declare_parameter('manual_max_angular', 0.5)   # rad/s
         self.declare_parameter('source_timeout', 0.3)       # s sin ordenes -> cero
         self.declare_parameter('sensors', ['center', 'left', 'right'])
-        self.declare_parameter('resume_distance', 0.33)     # m: doble llave
+        self.declare_parameter('resume_distance', 0.33)     # m: doble llave (central)
+        self.declare_parameter('lateral_sensors', ['left', 'right'])
+        self.declare_parameter('lateral_resume_distance', 0.25)  # m: doble llave (laterales)
         self.declare_parameter('range_timeout', 0.3)        # s: ToF "fresco"
         self.declare_parameter('manual_on_obstacle', True)  # temporal hasta el inspector
         self.declare_parameter('obstacle_hold', 0.5)        # s de obstaculo -> MANUAL
@@ -72,7 +78,9 @@ class ModeManager(Node):
             MANUAL: (p('manual_max_linear'), p('manual_max_angular')),
         }
         self.source_timeout = p('source_timeout')
-        self.resume_distance = p('resume_distance')
+        laterales = p('lateral_sensors')
+        self.libera = {n: (p('lateral_resume_distance') if n in laterales
+                           else p('resume_distance')) for n in p('sensors')}
         self.range_timeout = p('range_timeout')
         self.manual_on_obstacle = p('manual_on_obstacle')
         self.obstacle_hold = p('obstacle_hold')
@@ -196,8 +204,7 @@ class ModeManager(Node):
             motivos = self.tof_no_libres()
             if motivos:
                 res.success = False
-                res.message = 'ToF no libres (> %.2f m): %s' % (
-                    self.resume_distance, ', '.join(motivos))
+                res.message = 'ToF no libres: %s' % ', '.join(motivos)
                 self.registrar('resume_rechazado', MANUAL, MANUAL, res.message)
             else:
                 self.cambiar_modo(AUTO, 'servicio resume_auto (doble llave OK)')
@@ -234,8 +241,8 @@ class ModeManager(Node):
                 motivos.append(f'{n}: sin datos')
             elif math.isnan(r) or r == -math.inf:
                 motivos.append(f'{n}: {r}')
-            elif r <= self.resume_distance:      # +inf pasa como libre
-                motivos.append(f'{n}: {r:.3f} m')
+            elif r <= self.libera[n]:            # +inf pasa como libre
+                motivos.append(f'{n}: {r:.3f} m (necesita > {self.libera[n]})')
         return motivos
 
     # ---------- ciclo ----------
@@ -243,7 +250,8 @@ class ModeManager(Node):
         t = self.ahora()
 
         # Regla temporal (hasta el paso 8): obstaculo sostenido en AUTO -> MANUAL
-        if self.manual_on_obstacle and self.modo == AUTO and self.obstaculo:
+        armada = all(r is not None for r, _ in self.lecturas.values())
+        if self.manual_on_obstacle and armada and self.modo == AUTO and self.obstaculo:
             if self.t_obstaculo_desde is None:
                 self.t_obstaculo_desde = t
             elif t - self.t_obstaculo_desde >= self.obstacle_hold:
