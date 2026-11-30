@@ -8,7 +8,10 @@ import numpy as np
 
 DICTIONARY = cv2.aruco.DICT_4X4_50  # 4x4 bits: celdas grandes, fáciles de leer de lejos
 MARKER_SIZE = 0.10                  # metros: lado del cuadro negro
-MARGIN = 0.01                       # metros: margen blanco a cada lado
+MARGIN = 0.03                       # metros: margen blanco a cada lado. Debe ser
+                                    # >= 20 % de MARKER_SIZE: con menos, OpenCV 4.6
+                                    # (Ubuntu 24.04) confunde el borde del margen con
+                                    # el del cuadro negro y no detecta el marcador
 THICKNESS = 0.002                   # metros: grosor de la placa
 PX_PER_BIT = 100                    # resolución de la textura
 

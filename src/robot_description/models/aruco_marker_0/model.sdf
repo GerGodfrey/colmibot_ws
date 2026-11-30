@@ -8,7 +8,7 @@
            Sin colisión: es una calcomanía sobre la caja. -->
       <visual name="marcador">
         <geometry>
-          <box><size>0.12 0.002 0.12</size></box>
+          <box><size>0.16 0.002 0.16</size></box>
         </geometry>
         <material>
           <ambient>1 1 1 1</ambient>
