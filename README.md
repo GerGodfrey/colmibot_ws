@@ -4,6 +4,133 @@
 - Luis Gerardo Godfrey Castañeda
 - Tania Ariadna Dominguez Palma
 
+## Inicio rápido
+
+Guía para levantar el sistema completo del Colmibot en simulación (escenario `escenarioLab`, con ruta automática, freno por obstáculo y modo automático/manual) en unos minutos. El detalle de cada parte está en las secciones de abajo (ver el [mapa del README](#mapa-del-readme)).
+
+### 1. Requisitos
+
+- Ubuntu 24.04 con **ROS 2 Jazzy** y **Gazebo Harmonic**.
+- Dependencias (una sola vez):
+
+  ```bash
+  sudo apt update
+  sudo apt install -y ros-jazzy-ros-gz ros-jazzy-joy ros-jazzy-teleop-twist-keyboard \
+                      ros-jazzy-robot-state-publisher ros-jazzy-cv-bridge \
+                      ros-jazzy-rqt-image-view ros-jazzy-aruco-opencv
+  ```
+
+### 2. Descargar y compilar
+
+```bash
+git clone https://github.com/GerGodfrey/colmibot_ws.git ~/Documents/colmibot_ws   # ajusta la ruta si usas otra
+cd ~/Documents/colmibot_ws
+colcon build --symlink-install
+source install/setup.bash
+```
+
+> **`source install/setup.bash` se hace en cada terminal nueva** y otra vez después de cada `colcon build`. Para no olvidarlo: `echo "source ~/Documents/colmibot_ws/install/setup.bash" >> ~/.bashrc` (ajusta la ruta).
+
+#### Actualizar a la versión más nueva (al empezar cada sesión)
+
+Trae lo último de `main`, compila, revisa que los archivos no tengan errores y que no haya una simulación vieja abierta:
+
+```bash
+cd ~/Documents/colmibot_ws
+git switch main && git pull                  # lo más nuevo del equipo
+colcon build --symlink-install               # compila los cambios
+source install/setup.bash                    # carga los paquetes en esta terminal
+python3 -m py_compile src/colmibot_inspect/colmibot_inspect/*.py src/colmibot_inspect/launch/*.py && echo OK   # debe imprimir OK
+pgrep -af "gz sim"                           # debe salir vacío
+```
+
+| Línea | Para qué |
+|---|---|
+| `git switch main && git pull` | Cambia a `main` y baja los cambios que subió el equipo. Si trabajas en una rama, haz `git pull` en tu rama |
+| `colcon build --symlink-install` | Compila. Hace falta después de un pull o si cambian `setup.py`, `package.xml` o hay archivos nuevos |
+| `source install/setup.bash` | Esta terminal conoce los paquetes recién compilados (repetirlo en cada terminal abierta) |
+| `python3 -m py_compile ... && echo OK` | Revisa la sintaxis de los nodos y del launch **sin** abrir Gazebo. Si falla, muestra el archivo y la línea con el error |
+| `pgrep -af "gz sim"` | Si imprime algo, hay una simulación anterior viva: ciérrala (`Ctrl+C` en su terminal o `pkill -f "gz sim"`) antes de lanzar |
+
+### 3. Lanzar el sistema completo
+
+Antes de lanzar, revisa que no haya otra simulación abierta (debe salir vacío):
+
+```bash
+pgrep -af "gz sim"
+```
+
+**Terminal 1**, robot + mundo + freno + modos + ruta:
+
+```bash
+export LIBGL_ALWAYS_SOFTWARE=1          # VirtualBox / VMware: render por software
+ros2 launch colmibot_inspect colmibot_escenarioLab.launch.py ruta:=true
+```
+
+> **Parallels (Mac ARM):** además exporta `export GALLIUM_DRIVER=llvmpipe MESA_LOADER_DRIVER_OVERRIDE=kms_swrast` (ver "Sensor 3: Cámara").
+
+| Variante | Comando |
+|---|---|
+| Ruta automática con obstáculos (persona fija + caja) | `ros2 launch colmibot_inspect colmibot_escenarioLab.launch.py ruta:=true` |
+| Solo manejar a mano (sin ruta) | `ros2 launch colmibot_inspect colmibot_escenarioLab.launch.py` |
+| Pasillo despejado | agregar `obstaculos:=false` |
+| Persona que cruza (timers) en lugar de persona fija | agregar `persona_fija:=false` |
+
+Qué esperar: el robot sale del almacén, avanza por el pasillo, **frena ante la persona** y pasa a **MANUAL**. Los puntos de control (girar hacia las cajas y esperar 3 s) los hace solo.
+
+### 4. Operar el robot
+
+**Terminal 2**, ver el modo en vivo (`AUTO` / `MANUAL`):
+
+```bash
+ros2 topic echo /mode --qos-durability transient_local --qos-reliability reliable
+```
+
+**Terminal 3**, manejar con el teclado cuando esté en MANUAL (mantener la tecla: `i` adelante, `,` atrás, `j`/`l` girar, `k` alto):
+
+```bash
+ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -p speed:=0.1 -p turn:=0.5 -r cmd_vel:=/cmd_vel_teleop
+```
+
+Con un control de PlayStation conectado, el launch ya lo escucha (solo funciona en MANUAL).
+
+**Terminal 4**, comandos del operador:
+
+| Para… | Comando |
+|---|---|
+| Quitar la persona del pasillo | `ros2 run ros_gz_sim remove --ros-args -p world_name:=escenarioLab -p entity_name:=persona_fija` |
+| Quitar la caja roja | `ros2 run ros_gz_sim remove --ros-args -p world_name:=escenarioLab -p entity_name:=obstaculo_regreso` |
+| Volver a AUTO (solo si los sensores ven el camino libre) | `ros2 service call /colmibot/resume_auto std_srvs/srv/Trigger` |
+| Pasar a MANUAL | `ros2 service call /colmibot/request_manual std_srvs/srv/Trigger` |
+| Paro de emergencia / liberarlo (queda en MANUAL) | `ros2 service call /colmibot/estop std_srvs/srv/SetBool "{data: true}"` / `"{data: false}"` |
+| Ver el registro de cambios de modo | `tail ~/colmibot_logs/modos.csv` |
+
+Recorrido típico: frena ante la persona → la quitas → `resume_auto` → hace el punto de control 2 → frena ante la caja → la quitas (o la rodeas con el teclado) → `resume_auto` → termina la ruta.
+
+### 5. Si algo falla
+
+| Síntoma | Causa probable | Solución |
+|---|---|---|
+| El robot no se mueve | Falta `ruta:=true`, o está en MANUAL | Revisar la terminal 2; si dice `MANUAL`, `resume_auto` |
+| `resume_auto` responde `success=False` | Un ToF ve algo cerca | Alejar el robot con el teclado y repetir (el mensaje dice qué sensor) |
+| `Package ... not found` / `No executable found` | Falta compilar o el `source` en esa terminal | `colcon build --symlink-install` y `source install/setup.bash` |
+| Gazebo raro, "Moved backwards in time" o nodos congelados | Quedó una simulación anterior | `Ctrl+C` en la terminal 1, `pgrep -af "gz sim"` vacío y relanzar |
+| Un objeto no se ve en Gazebo pero el robot frena | Con render por software, los modelos que aparecen después pueden no dibujarse | Revisar el *Entity Tree* de Gazebo: el objeto existe |
+| `ros2 topic echo /mode` no imprime nada | Faltan las opciones de QoS | Usar el comando exacto de la terminal 2 |
+| Error de sintaxis al lanzar | Archivo editado con un error | `python3 -m py_compile <archivo.py> && echo OK` antes de lanzar |
+
+### Mapa del README
+
+| Sección | Qué encuentras |
+|---|---|
+| Teleoperación con joystick (Turtlesim) | Control de PlayStation con `joy` |
+| Gemelo digital Colmibot | URDF desde el CAD y RViz |
+| Integración del Colmibot en Gazebo | Simulación, DiffDrive y puente ROS–Gazebo |
+| Escenario de prueba en Gazebo | Mundo `prueba.sdf` |
+| Sensores en simulación | IMU, ToF ×3 y cámara (detector de cajas) |
+| Escenarios / Rutas / Obstáculos | `escenario1`, `escenarioLab`, rutas automáticas y obstáculos |
+| Paro por obstáculo, foto y decisión (H2 y H3) | Arquitectura por capas, freno, modo automático/manual, experimento de frenado, limitaciones y preguntas abiertas |
+
 ## Teleoperación con joystick comercial Turtlesim 
 ### Descripción breve
 En esta actividad se implementó la comunicación entre un control de videojuego y ROS 2 mediante el paquete `joy`. Se desarrolló un nodo controlador que procesa las lecturas analógicas del joystick para convertirlas en comandos de velocidad (`geometry_msgs/msg/Twist`) y operar el simulador **Turtlesim**. Finalmente, se creó un archivo *launch* para automatizar el inicio de todos los nodos del sistema.
