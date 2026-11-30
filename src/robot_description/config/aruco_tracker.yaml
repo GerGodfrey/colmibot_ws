@@ -1,0 +1,19 @@
+# Configuración de aruco_opencv (ros-jazzy-aruco-opencv) para la cámara del Colmibot.
+/**:
+  ros__parameters:
+    use_sim_time: true                  # las imágenes llevan el reloj de Gazebo (/clock)
+
+    cam_base_topic: /camera/image_raw
+    marker_dict: 4X4_50                 # mismo diccionario que scripts/generar_marcadores_aruco.py
+    marker_size: 0.10                   # metros: lado del CUADRO NEGRO (sin el margen blanco).
+                                        # El valor por defecto del paquete (0.0742) daría
+                                        # distancias 26 % más cortas.
+    image_is_rectified: false           # la cámara simulada no tiene distorsión
+    image_sub_qos:
+      reliability: 2                    # best effort: acepta el puente (reliable) y una cámara real
+      durability: 2                     # volatile
+      depth: 1                          # solo la imagen más reciente
+
+    output_frame: ''                    # poses respecto a la cámara (camera_optical_link):
+                                        # z = distancia hacia adelante, x = derecha, y = abajo
+    publish_tf: true

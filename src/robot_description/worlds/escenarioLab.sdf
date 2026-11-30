@@ -118,6 +118,17 @@
       </link>
     </model>
 
+    <!-- Punto de inspección 1: ArUco ID 0 (DICT_4X4_50, cuadro negro de 10 cm)
+         en la cara de g1_caja_inf_2 (grupo 1) que da al pasillo (Y = 0.20).
+         Centro a 15 cm del piso: desde el centro del pasillo la cámara ve
+         de 0 a ~29 cm de altura sobre esa cara. Modelo generado con
+         scripts/generar_marcadores_aruco.py -->
+    <include>
+      <uri>model://aruco_marker_0</uri>
+      <name>aruco_0</name>
+      <pose>0.50 0.198 0.15 0 0 0</pose>
+    </include>
+
     <!-- POSTE GRIS 1 (30x20x50 cm, a un lado del Grupo 1) -->
     <model name="poste_gris_1">
       <static>true</static>
@@ -183,6 +194,17 @@
         </visual>
       </link>
     </model>
+
+    <!-- Punto de inspección 2: ArUco ID 1 (DICT_4X4_50, cuadro negro de 10 cm)
+         en la cara de g2_caja_inf_2 (grupo 2) que da al pasillo (Y = 0.20).
+         Centro a 15 cm del piso: desde el centro del pasillo la cámara ve
+         de 0 a ~29 cm de altura sobre esa cara. Modelo generado con
+         scripts/generar_marcadores_aruco.py -->
+    <include>
+      <uri>model://aruco_marker_1</uri>
+      <name>aruco_1</name>
+      <pose>3.00 0.198 0.15 0 0 0</pose>
+    </include>
 
     <!-- POSTE GRIS 2 (30x20x50 cm, a un lado del Grupo 2) -->
     <model name="poste_gris_2">
