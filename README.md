@@ -256,12 +256,12 @@ El robot aparece en `(-1, 0)` mirando hacia +x, es decir, hacia la fila de cajas
 | Elemento | Tipo | Posición (x, y) | Colisión | Observaciones |
 |---|---|---|---|---|
 | `ground_plane` | Definido en el mundo, estático | (0, 0) | Sí | Piso de 100 × 100 m |
-| `box_1` … `box_6` | Definidos en el mundo, dinámicos | x = 1, y de -0.35 a 0.35 | Sí | Dos filas de cajas de cartón (13.5–15 kg); obstáculo frente al robot |
+| `box_1` … `box_6` | Definidos en el mundo, dinámicos | x = 1, y de -0.35 a 0.35 | Sí | Dos filas de cajas de cartón (13.5–15 kg); obstáculo frente al robot. Cada caja tiene un tono distinto (75–100 % del cartón base) para que el detector de la cámara pueda separarlas |
+| `sun` | Luz direccional | — | — | Luz con sombras. Dirección `0.5 0.3 -0.8`: llega desde atrás del robot e ilumina las caras de las cajas que ve la cámara (antes `-0.5 0.1 -0.9`, que las dejaba a contraluz) |
 | `mi_pallet` | `model://pallet`, dinámico | (1, 2) | Sí (4 cajas simples) | Tarima de madera; la malla solo es visual |
 | `liquido_derrame` | Definido en el mundo, estático | (1, 3) | **No** | Disco azul de 2 mm: el robot pasa por encima, solo la cámara lo puede detectar |
 | `persona_randy` | `model://rescue_randy`, estático | (1, -1.55) | Sí (malla) | Maniquí realista con texturas |
 | `persona_geometrica` | Definido en el mundo, estático | (1, -2.5) | Solo el cuerpo | Persona simplificada: cilindro (cuerpo) y esfera (cabeza) |
-| `sun` | Luz direccional | — | — | Luz con sombras |
 
 *Plugins* del mundo:
 | Plugin | Para qué |
@@ -835,9 +835,12 @@ Con la cámara y los 3 ToF activos, RViz corre a **~7 fps** en la VM: todo el re
 
 #### Hitos
 
-Cámara simulada publicando en Gazebo (gz topic -l muestra /camera/image_raw) 
-Imagen recibida en ROS 2 y visible en rqt_image_view 
-Detector de cajas (OpenCV) corriendo sobre la imagen simulada 
+- Link `camera_link` en la posición real del lente de la C920, mirando al frente e inclinado ~6° hacia abajo.
+- Sensor `camera` de Gazebo: 640×480, 10 Hz, campo de visión horizontal de 1.22 rad (~70°, como la C920).
+- Puentes `/camera/image_raw` (`sensor_msgs/msg/Image`) y `/camera/camera_info` (`sensor_msgs/msg/CameraInfo`) de Gazebo a ROS 2.
+- Imagen visible en `rqt_image_view`.
+- Nodo `box_detector` corriendo sobre la imagen simulada: detecta las 6 cajas de `prueba.sdf` desde la posición inicial del robot.
+- Modelo simplificado (`colmibot_gazebo.urdf` + `gazebo_simple.launch.py`) para correr la simulación con todos los sensores en Parallels (Mac ARM).
 
 #### Cómo llega la imagen de Gazebo a ROS 2
 
@@ -848,33 +851,63 @@ Cadena: sensor camera en el URDF → tópico de Gazebo /camera/image_raw → ros
 - `URDF`: nuevo camera_link + camera_link_joint en xyz="0.056 0 0.138" rpy="0 0.106 0".
 - `gz_bridge.yaml`: puentes para /camera/image_raw (Image) y /camera/camera_info (CameraInfo).
 colmibotbasics:
-- `box_detector.py`: el detector original, sin cambios.
-- `box_detector_node.py`: nodo nuevo; parámetros image_topic, show_windows, tuning (sliders HSV).
+- `box_detector.py`: detector de cajas basado en una heurística (no ML). Bysca líneas largas en zonas de color cartón. Solo acepta las líneas con colores distintos en ambos lados. Extiende estas líneas hasta llegar a los extremos de las cajas. Corta la máscara en estas líneas.
+- `box_detector_node.py`: nodo que convierte la imagen con `cv_bridge` y llama a `detect_boxes()`.
 - `setup.py`: ejecutable box_detector.
 - `package.xml`: dependencias cv_bridge, python3-opencv, python3-numpy.
 
+**Mundo `prueba.sdf`**
+- Dirección del sol cambiada de `-0.5 0.1 -0.9` a `0.5 0.3 -0.8`: antes iluminaba las cajas desde atrás.
+- Cada caja tiene un tono distinto (75–100 % del cartón original; las vecinas difieren ≥ 15 %), todos dentro del rango HSV del detector.
+
+**Modelo simplificado para Parallels**
+- `colmibot_gazebo.urdf`: 5 colisiones primitivas (caja, cilindros y esferas, medidas de las mallas STL) en lugar de 54 mallas; sin mallas visuales; mismos joints, DiffDrive y sensores (IMU, cámara, ToF ×3) que el modelo completo, así que los tópicos son iguales.
+- `gazebo_simple.launch.py`: argumentos `mundo:=prueba|escenario1` y `control:=true|false`, GUI con `ogre2`, y render por software para Parallels.
+
+
 #### Cómo replicarlo
 
-- Dependencias: `sudo apt update && sudo apt install ros-jazzy-cv-bridge ros-jazzy-rqt-image-view`
-- Compilar con `--symlink-install`
-- Terminal 1: launch de `gazebo_worP.launch.py`
-- Terminal 2: `gz topic -l | grep camera`, `ros2 topic hz /camera/image_raw`, `rqt_image_view`.
-- Terminal 3: `ros2 run colmibotbasics box_detector`
+1. Dependencias: `sudo apt update && sudo apt install ros-jazzy-cv-bridge ros-jazzy-rqt-image-view`
+2. Compilar y cargar el entorno (en **cada** terminal):
+   ```bash
+   cd ~/colmibot_ws && colcon build
+   source install/setup.bash
+   ```
+3. Terminal 1, simulación:
+   - VMware / VirtualBox: `ros2 launch robot_description gazebo_worP.launch.py`
+   - Parallels (Mac ARM): `ros2 launch robot_description gazebo_simple.launch.py`
+4. Terminal 2, comprobar la imagen:
+   ```bash
+   gz topic -l | grep camera
+   ros2 topic hz /camera/image_raw
+   ros2 run rqt_image_view rqt_image_view     # seleccionar /camera/image_raw
+   ```
+5. Terminal 3, detector:
+   ```bash
+   ros2 run colmibotbasics box_detector
+   ros2 run colmibotbasics box_detector --ros-args -p tuning:=true   # con sliders HSV
+   ```
 
 #### Resultados
-
+- **Antes de los cambios:** 0 cajas. Las 6 caras se veían del mismo color (RGB 79, 70, 61) sin bordes entre ellas, así que la máscara era una sola mancha con más de 6 esquinas y el detector la descartaba.
+- **Ahora:** las **6 cajas** detectadas desde la posición inicial del robot.
 
 #### Problemas, soluciones y limitaciones
 
-- Puede que existan falsos positivos por el color predeterminado de las cajas (cualquier cosa café o naranja podría confundirse)
-- Cajas apiladas o juntas podrían detectarse como una sola caja
+- **Gazebo se cerraba al iniciar el render de la cámara (Parallels).** El log mostraba `Segmentation fault (Address not mapped to object [0x8])` con un *backtrace* que terminaba en `libEGL_mesa` → `libgallium` → `driCreateNewScreen3`. Pasaba antes de cargar el robot, así que no era el modelo ni falta de RAM (eso se ve como `Killed` / `exit code -9`). Mesa abría por EGL el driver de la GPU virtual de Parallels, y ese driver falla; `LIBGL_ALWAYS_SOFTWARE=1` solo no bastaba.
+  **Solución:** `GALLIUM_DRIVER=llvmpipe` y `MESA_LOADER_DRIVER_OVERRIDE=kms_swrast` (incluidas en `gazebo_simple.launch.py`).
+- **El detector encontraba 0 cajas:** el sol de `prueba.sdf` iluminaba las cajas desde atrás; las caras que ve la cámara quedaban a contraluz, idénticas y sin bordes. **Solución:** cambiar la dirección del sol, dar un tono distinto a cada caja y separar las cajas por costuras.
+
+**Limitaciones**
+- **Falsos positivos por color:** cualquier cosa café o naranja y más o menos rectangular cuenta como caja (la persona geométrica, las tarimas).
+- **Cajas idénticas:** si dos cajas pegadas tienen el mismo color y la misma luz, siguen viéndose como una sola; no hay borde que separar.
 
 ### Arquitectura de comunicación
 | Tópico | Tipo (ROS 2) | Dirección | Sensor |
 |---|---|---|---|
 | `/imu` | `sensor_msgs/msg/Imu` | Gazebo → ROS 2 | IMU ✅ |
 | `/tof/{center,left,right}/scan` | `sensor_msgs/msg/LaserScan` | Gazebo → ROS 2 | ToF ✅ |
-| `/camera/image_raw`, `/camera/camera_info` | `sensor_msgs/msg/Image`, `CameraInfo` | Gazebo → ROS 2 | Cámara (pendiente) |
+| `/camera/image_raw`, `/camera/camera_info` | `sensor_msgs/msg/Image`, `CameraInfo` | Gazebo → ROS 2 | Cámara ✅ |
 
 ### Problemas generales
 - **`tf2_echo` no imprimía nada dentro de un ciclo `for` con `timeout` y `grep`**: cuando la salida de un programa va a otro (`|`), se acumula en un *buffer* y se pierde si el programa se corta antes de llenarlo.
@@ -1514,6 +1547,11 @@ Cambios propuestos que dependen del trabajo de otros integrantes o que se dejaro
 1. **Rango de color:** el rango HSV de cartón (H 5–25, S 40–220, V 60–245) también acepta la persona geométrica (H 13, S 198), la textura de la tarima de `prueba.sdf` (73 % de sus píxeles) y las tarimas de `escenario1` (H 14, S 161, V 97). Propuesta: usar el detector solo para describir lo detectado en la alerta, y el ArUco para decidir. ¿De acuerdo?
 2. **Integración:** el nodo `box_detector` solo escribe en el log. Proponemos usar `detect_boxes()` como librería desde el nodo `inspector`, sin modificar su nodo. ¿Algún inconveniente?
 3. **Control de PS:** en el diseño nuevo, el control está bloqueado en AUTO y se habilita al pasar a MANUAL, y un botón pide volver a AUTO (solo si el camino está libre). ¿Qué botones usamos para "reanudar AUTO" y para "paro de emergencia" (este último activo siempre)?
+
+**Respuestas (Elena)**
+1. **Rango de color:** de acuerdo. El detector es una heurística de color y forma, no un clasificador: cualquier cosa café/naranja y rectangular pasa. Lo dejamos para *describir* lo detectado en la alerta (cuántas cajas, dónde, en píxeles), y el ArUco decide. 
+2. **Integración:** sin inconveniente. 
+3. **Control de PS:** propuesta: **X** (mantener) para moverse en MANUAL, como ya hace `colmibot_controller`; **Cuadrado** para pedir volver a AUTO; **Círculo** para el paro de emergencia, siempre activo. Los índices dependen del control y del driver: confirmarlos con `ros2 topic echo /joy` antes de fijarlos en el código.
 
 #### Para todo el equipo
 1. **Umbral por sensor:** ¿central 28 cm y laterales 20 cm? Un objeto en el cono lateral solo se cruza en el camino si está a menos de ~20 cm.
