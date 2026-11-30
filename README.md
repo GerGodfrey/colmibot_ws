@@ -1254,7 +1254,8 @@ Para validar el comportamiento reactivo del Colmibot ante interrupciones en el c
 ### Modelos implementados
 
 * **Persona en movimiento (`persona_geometrica.sdf`):** Cilindro vertical (`0.10 m` de radio × `1.50 m` de altura) controlado mediante el plugin `VelocityControl`. Aparece frente al primer poste (`X = 3.65 m, Y = -0.50 m`), cruza perpendicularmente sobre el eje $Y$ a `0.15 m/s` hasta detenerse en el centro del pasillo (`Y = -0.25 m`), permanece unos segundos bloqueando la ruta para verificar el frenado automático mediante los sensores ToF, regresa a su punto de origen y se elimina de la simulación mediante el nodo `remove` de `ros_gz_sim`.
-* **Obstáculo fijo de regreso (`obstaculo_regreso.sdf`):** Caja estática (`0.35 × 0.35 × 0.40 m`, `<static>true</static>`) con colisión física que aparece en el centro del pasillo (`X = 2.50 m, Y = -0.25 m`) 5 segundos después de que la persona desaparece. Su función es bloquear de forma permanente el corredor para validar la detención segura y la transición a teleoperación manual.
+* **Obstáculo fijo de regreso (`obstaculo_regreso.sdf`):** Caja estática (`0.35 × 0.35 × 0.40 m`, `<static>true</static>`) con colisión física que aparece en el centro del pasillo (`X = 2.40 m, Y = -0.25 m`) 5 segundos después de que la persona desaparece. Su función es bloquear de forma permanente el corredor para validar la detención segura y la transición a teleoperación manual. *(Paso 6: se movió de `X = 2.50` a `2.40` para dejar ≥ 0.40 m libres frente al punto de control 2; ver la limitación "Objetos cerca de un punto de control" en la sección de paro por obstáculo.)*
+* **Persona fija (`persona_fija.sdf`, paso 6):** el mismo cilindro que la persona en movimiento, pero estático y sin control de velocidad, en `(4.50, -0.25)`, sobre la primera recta de la ruta. Aparece a los 5 s y se queda hasta que el operador la quita (`ros2 run ros_gz_sim remove --ros-args -p world_name:=escenarioLab -p entity_name:=persona_fija`). Es la opción por defecto porque no depende del reloj real: con la simulación a ~0.4×, la persona que cruza se iba antes de que llegara el robot. La persona en movimiento sigue disponible con `persona_fija:=false`.
 
 ### Secuencia temporal y calibración
 
@@ -1266,13 +1267,15 @@ La aparición, movimiento y eliminación de los modelos se gestiona mediante blo
 | `19.5 s` | Detención de la persona en el centro del pasillo (`Y ≈ -0.25`). |
 | `25.0 s` | Retorno de la persona hacia `-Y` (`-0.15 m/s`). |
 | `29.5 s` – `30.0 s` | Detención en el punto de origen y eliminación completa del modelo en Gazebo. |
-| `35.0 s` | Inserción de `obstaculo_regreso` en `(2.50, -0.25)` de forma permanente. |
+| `35.0 s` | Inserción de `obstaculo_regreso` en `(2.40, -0.25)` de forma permanente. |
 
 > **Nota de calibración para corrida completa:** Los tiempos anteriores corresponden a una secuencia rápida de validación. Dado que la simulación corre a un RTF aproximado de `40–45%` y el robot completa la ida e inicia el regreso alrededor de los `46.7 s` de *Sim Time* (`~111 s` en tiempo real desde que arranca el nodo de navegación), para evaluar la ruta completa deberá incrementarse el parámetro `period` de `crear_obstaculo` a `~115–120 s` para que la caja aparezca exclusivamente durante el trayecto de vuelta.
 
 ### Ejecución con y sin obstáculos
 
-El archivo `gazebo_escenarioLab.launch.py` incluye el argumento booleano `obstaculos` (`true` por defecto) para alternar entre pruebas limpias de navegación/inspección y pruebas con obstrucciones:
+El archivo `gazebo_escenarioLab.launch.py` incluye el argumento booleano `obstaculos` (`true` por defecto) para alternar entre pruebas limpias de navegación/inspección y pruebas con obstrucciones, y desde el paso 6 el argumento `persona_fija` (`true` por defecto; `false` = persona que cruza con timers).
+
+> **Desde el paso 6**, este launch es solo el **ambiente** (ya no arranca el control PS). Para el sistema completo (control PS, freno, modos y ruta) se usa `ros2 launch colmibot_inspect colmibot_escenarioLab.launch.py [ruta:=true] [obstaculos:=false] [persona_fija:=false]`; ver la sección de paro por obstáculo.
 
 * **Lanzamiento con obstáculos activos (por defecto):**
   ```bash
@@ -1286,47 +1289,121 @@ El archivo `gazebo_escenarioLab.launch.py` incluye el argumento booleano `obstac
 
 ## Paro por obstáculo, foto y decisión (H2 y H3)
 
-> Rama: `paro-foto-decision` · Paquete nuevo: `colmibot_inspect` · Estado: **en progreso**
+> Rama: `paro-foto-decision` · Paquete nuevo: `colmibot_inspect` · Estado: **pasos 0–6 ✅ en `main` (PR #17)**; 7–8 en curso
 
 ### Descripción breve
 
 Objetivo de la fase: que el robot, mientras recorre una ruta automática,
 
-1. **se detenga solo** si tiene un obstáculo a menos de ~28 cm (H3);
+1. **se detenga solo** si tiene un obstáculo enfrente (H3);
 2. **tome una foto** de lo que lo detuvo y la clasifique (cámara + `box_detector` + ArUco, sin IA);
 3. **decida**: si es un punto de control (caja con ArUco), lo registra; si es otra cosa, manda una alerta y pasa a **modo manual** (H2).
 
-#### Arquitectura
+Hoy (paso 6) el sistema completo ya recorre `escenarioLab` en automático, frena ante la persona y la caja, pasa a MANUAL, deja al operador quitar o rodear el obstáculo y reanuda la ruta en el waypoint pendiente. Se lanza con un solo comando:
 
-```
-ruta (Tania) ──/cmd_vel_auto───┐
-                               ├─► mode_manager ──/cmd_vel_mux──► safety_stop ──/cmd_vel──► Gazebo / ESP32
-control/teclado ─/cmd_vel_teleop┘   (AUTO: solo la ruta              ▲      │
-                                     MANUAL: solo el control)         │      └─► /safety/obstacle
-/tof/{center,left,right}/scan ──► tof_to_range ──/tof/*/range ────────┘                 │
-/camera/image_raw ──► aruco_opencv ──/aruco_detections ──► inspector ◄──────────────────┘
-                                                            ├─ foto + clasificación
-                                                            └─ alerta y cambio de modo (/mode)
+```bash
+ros2 launch colmibot_inspect colmibot_escenarioLab.launch.py ruta:=true
 ```
 
-| Nodo | Paquete | Entra | Sale | Estado |
-|---|---|---|---|---|
-| `tof_to_range` | `colmibot_inspect` | `LaserScan` ×3 | `sensor_msgs/Range` ×3 | ✅ |
-| `safety_stop` | `colmibot_inspect` | `/cmd_vel_mux`, `Range` ×3 | `/cmd_vel`, `/safety/obstacle` | ✅ |
-| `mode_manager` | `colmibot_inspect` | `/cmd_vel_auto`, `/cmd_vel_teleop` | `/cmd_vel_mux`, `/mode` | pendiente |
-| `aruco_opencv` | externo (`ros-jazzy-aruco-opencv`) | imagen + `camera_info` | `/aruco_detections` | instalado |
-| `brake_test` | `colmibot_inspect` | `/tof/center/range`, `/safety/obstacle`, `/odom` | `/cmd_vel_mux`, CSV | ✅ (herramienta del experimento) |
-| `inspector` | `colmibot_inspect` | `/safety/obstacle`, imagen, ArUco, `/odom` | foto, alerta, cambio de modo | pendiente |
+#### Arquitectura por capas
 
-#### Modo dual acordado (H2)
+![Arquitectura por capas](docs/img/arquitectura_modo_dual.png)
 
-1. **AUTO** (por defecto): la ruta manda y el control está bloqueado. El **paro de emergencia** funciona siempre (solo detiene).
-2. **Encuentra algo**: `safety_stop` frena; se toma la foto y se clasifica. Si no es un punto de control → alerta y paso a **MANUAL**.
-3. **MANUAL**: el operador maneja el robot y quita el obstáculo. La ruta se congela pero sigue calculando la posición; el freno sigue activo. Procedimiento: dejar el robot cerca de donde se detuvo, mirando hacia la ruta.
-4. **Volver a AUTO**: el operador presiona un botón (o llama un servicio) que solo *pide* AUTO. Se reanuda solo si **además** los ToF confirman que el camino está libre (> 33 cm): doble llave, humano + sensores.
-5. Al reanudar, la ruta va en línea recta al waypoint pendiente. Si se topa con algo, vuelve al punto 2.
+El sistema se organiza en cuatro capas. Las líneas punteadas son lo pendiente (ArUco e inspector, pasos 7–8) o el aviso `/safety/obstacle`.
 
-Se descartó `twist_mux`: en él el operador siempre tiene prioridad y no permite bloquear el control en AUTO y la ruta en MANUAL a la vez. Se sustituye por un nodo propio (`mode_manager`).
+| Capa | Qué contiene | Responsabilidad |
+|---|---|---|
+| 1. Ambiente | Gazebo (`escenarioLab`), robot, `ros_gz_bridge`, obstáculos | El mundo y los sensores simulados |
+| 2. Orquestadores | `ruta_escenarioLab`, `mode_manager`, `inspector` (paso 8) | Deciden **qué** hace el robot y **quién** manda |
+| 3. Seguridad | `safety_stop` | Último filtro antes de las ruedas: **único** publicador de `/cmd_vel` |
+| 4. Componentes | `tof_to_range`, control PS / teclado, `aruco_opencv` (paso 7) | Traducen sensores y personas a mensajes de ROS |
+
+Grafo real del sistema corriendo (`rqt_graph`), que coincide con el diagrama:
+
+![Grafo de nodos y tópicos](docs/img/rosgraph.svg)
+
+### 1. Ambiente
+
+- **Mundo:** `escenarioLab.sdf` (pasillo de 6 × 0.5 m, robot en (5.50, 0.25) mirando a −y, grupos de cajas 1 y 2 contra la pared y = 0.50, postes grises y marcadores ArUco ID 0 e ID 1 en los puntos de inspección).
+- **`gazebo_escenarioLab.launch.py` ahora es solo el ambiente:** Gazebo, `robot_state_publisher`, aparición del robot, `ros_gz_bridge` y obstáculos. **Ya no arranca el control PS** (`joy_node` + `play_station_turtle_controller`): ahora va en el launch completo, hacia `/cmd_vel_teleop`, para que pase por el interruptor de modos y por el freno.
+- **Obstáculos para la prueba** (ver también la sección [Obstáculos](#obstáculos)):
+  - `persona_fija` (nuevo, por defecto): persona quieta en (4.50, −0.25), sobre la primera recta de la ruta. El operador la quita con `ros_gz_sim remove`. No depende del reloj real.
+  - `obstaculo_regreso`: caja roja en **(2.40, −0.25)** (antes 2.50; ver *Limitaciones* más abajo).
+  - La persona que cruza con timers queda disponible con `persona_fija:=false`.
+
+### 2. Orquestadores
+
+#### `ruta_escenarioLab` (Tania), sin cambios en su código
+
+El launch completo la remapea: `/cmd_vel` → `/cmd_vel_auto`. Así la ruta ya no habla con las ruedas, sino con `mode_manager`. No hizo falta modificarla para "pausarla": es un control de **lazo cerrado sobre la pose**, así que si `mode_manager` no deja pasar sus órdenes, el robot no avanza, la distancia al waypoint no cambia y `indice_wp` no avanza. Mientras tanto, su `odom_callback` sigue integrando la posición (también durante MANUAL), y al reanudar, si el rumbo quedó desviado más de 12°, la ruta vuelve a `GIRAR` y se realinea sola.
+
+#### `mode_manager`: interruptor AUTO / MANUAL (H2)
+
+Interruptor de dos posiciones entre las dos fuentes de velocidad:
+
+| Modo | Pasa a `/cmd_vel_mux` | Recorte | Bloqueado |
+|---|---|---|---|
+| **AUTO** (al arrancar) | `/cmd_vel_auto` (la ruta) | 0.3 m/s y 0.6 rad/s | Control PS / teclado |
+| **MANUAL** | `/cmd_vel_teleop` (control PS / teclado) | 0.2 m/s y 0.5 rad/s | La ruta (queda congelada) |
+
+- Publica a 20 Hz (reloj simulado). Si la fuente elegida lleva más de 0.3 s callada, manda cero.
+- **Estado:** `/mode` (`std_msgs/String`: `AUTO`/`MANUAL`) y `/estop_active` (`std_msgs/Bool`), con QoS *transient_local* (quien se conecta tarde recibe el último valor).
+- **Servicios** (un botón por dirección; presionarlo de más no hace daño, solo responde "ya estaba"):
+
+| Servicio | Tipo | Qué hace |
+|---|---|---|
+| `/colmibot/request_manual` | `std_srvs/Trigger` | AUTO → MANUAL. Lo usará el `inspector` (paso 8) |
+| `/colmibot/resume_auto` | `std_srvs/Trigger` | MANUAL → AUTO **solo con doble llave**: el operador lo pide y además los 3 ToF están frescos y libres (central > 0.33 m, laterales > 0.25 m). Si no, responde `success=False` y qué sensor lo impide |
+| `/colmibot/estop` | `std_srvs/SetBool` | `true`: cero velocidad en cualquier modo y pasa a MANUAL. `false`: libera, pero **sigue en MANUAL** (volver a AUTO siempre es decisión humana) |
+
+- **Regla temporal hasta el `inspector` (`manual_on_obstacle`):** pasa a MANUAL si hay obstáculo **y la ruta está pidiendo avanzar** (`/cmd_vel_auto` con `linear.x > 0`) durante más de 0.5 s. Girar en el lugar o estar quieto en una TAREA junto a algo cercano **no** manda a MANUAL. La regla solo se activa después de recibir lecturas de los 3 ToF (al arrancar, "sin datos" frena pero no manda a MANUAL).
+- **Nunca vuelve a AUTO solo:** aunque los sensores queden libres, hace falta `resume_auto`.
+- **Registro:** cada evento en `~/colmibot_logs/modos.csv` (`hora_real, t_sim, evento, modo_antes, modo_despues, motivo, x_odom, y_odom, tiempo_manual_s`). `tiempo_manual_s` es el tiempo del operador, en segundos simulados (dato para evaluar H2). `x_odom, y_odom` salen de `/odom`, que empieza en (0, 0) donde aparece el robot.
+
+Se descartó `twist_mux`: en él el operador siempre tiene prioridad y no permite bloquear el control en AUTO y la ruta en MANUAL a la vez.
+
+#### Modo dual: flujo acordado
+
+1. **AUTO** (por defecto): la ruta manda y el control está bloqueado. El **paro de emergencia** funciona siempre.
+2. **Encuentra algo**: `safety_stop` frena. Si la ruta quiere avanzar y no puede → MANUAL (hoy por la regla temporal; en el paso 8, el `inspector` tomará la foto y decidirá).
+3. **MANUAL**: el operador quita el obstáculo o lo rodea con el control. La ruta se congela pero sigue calculando la posición; el freno sigue activo.
+4. **Volver a AUTO**: `resume_auto` con doble llave (operador + sensores).
+5. Al reanudar, la ruta va al waypoint pendiente; si se topa con algo, vuelve al punto 2.
+
+### 3. Seguridad
+
+#### `safety_stop`
+
+Se coloca entre `/cmd_vel_mux` y `/cmd_vel` y es el **único** publicador de `/cmd_vel`.
+
+- **Umbral por sensor** (frena / libera):
+
+| Sensor | Frena | Libera | Por qué |
+|---|---|---|---|
+| Central | < 0.28 m | > 0.33 m | Experimento del paso 5: a ≤ 0.3 m/s queda a ≥ ~24.5 cm |
+| Laterales | < 0.20 m | > 0.25 m | Apuntan a ±30°; en un pasillo angosto ven los postes de lado. Con 0.28 m frenaba en falso junto al poste gris (ToF derecho = 0.272 m) |
+
+- **Histéresis:** frena a un umbral y libera a otro mayor, para no "tartamudear".
+- **Solo anula el avance** (`linear.x > 0`): girar y retroceder siguen permitidos, también en MANUAL.
+- **Watchdogs:** ToF callado más de 0.3 s → bloquea (falla segura); sin órdenes más de 0.5 s → manda cero (el DiffDrive de Gazebo no tiene timeout).
+- Publica siempre `/cmd_vel` y `/safety/obstacle` (`std_msgs/Bool`).
+- El experimento de frenado está en *Resultados*, más abajo.
+
+### 4. Componentes
+
+#### 4.1 Funcionamiento de componentes
+
+| Nodo | Paquete | Capa | Entra | Sale | Qué hace | Parámetros clave |
+|---|---|---|---|---|---|---|
+| `tof_to_range` | `colmibot_inspect` | Componentes | `/tof/{center,left,right}/scan` | `/tof/{center,left,right}/range` | Un `Range` por ToF con el mínimo de los 9 rayos válidos (REP 117: `-inf` demasiado cerca, `+inf` nada) | `sensors` |
+| `joy_node` + `play_station_turtle_controller` | `joy`, `colmibotbasics` | Componentes | Control PS (`/joy`) | `/cmd_vel_teleop` | Control manual (manda hasta 2.0 m/s; `mode_manager` lo recorta a 0.2) | remapeo en el launch |
+| `teleop_twist_keyboard` | externo | Componentes | Teclado | `/cmd_vel_teleop` | Control manual sin joystick (terminal aparte) | `speed:=0.1`, `turn:=0.5` |
+| `aruco_opencv` | externo | Componentes | `/camera/image_raw` | `/aruco_detections` | Detecta los ArUco (configurado por Elena en `aruco_tracker.yaml`) | `marker_dict 4X4_50`, `marker_size 0.10` |
+| `ruta_escenarioLab` | `colmibotbasics` | Orquestadores | `/imu`, `/odom` | `/cmd_vel_auto` (remapeo) | Waypoints con puntos de control (GIRAR → AVANZAR → GIRAR_A_OBJETIVO → TAREA) | `ruta:=true` en el launch |
+| `mode_manager` | `colmibot_inspect` | Orquestadores | `/cmd_vel_auto`, `/cmd_vel_teleop`, ToF, `/safety/obstacle`, `/odom` | `/cmd_vel_mux`, `/mode`, `/estop_active`, servicios, CSV | Interruptor AUTO/MANUAL, doble llave, paro de emergencia | `auto_max_linear 0.3`, `manual_max_linear 0.2`, `obstacle_hold 0.5`, `manual_on_obstacle` |
+| `safety_stop` | `colmibot_inspect` | Seguridad | `/cmd_vel_mux`, ToF | `/cmd_vel`, `/safety/obstacle` | Freno por obstáculo, único publicador de `/cmd_vel` | `stop_distance 0.28`, `lateral_stop_distance 0.20` |
+| `brake_test` | `colmibot_inspect` | Herramienta | ToF central, `/safety/obstacle`, `/odom` | `/cmd_vel_mux`, CSV | Experimento de frenado (paso 5). **Se corre sin `mode_manager`** (los dos publican en `/cmd_vel_mux`) | `speeds` |
+| `inspector` | `colmibot_inspect` | Orquestadores | `/safety/obstacle`, imagen, ArUco, `/odom` | foto, alerta, `request_manual` | Pendiente (paso 8) | — |
 
 ### Conceptos
 
@@ -1335,10 +1412,15 @@ Se descartó `twist_mux`: en él el operador siempre tiene prioridad y no permit
 - **Histéresis**: frenar a un umbral (0.28 m) y liberar a otro mayor (0.33 m), para que el ruido del sensor no haga "tartamudear" al robot alrededor del umbral. Como un termostato.
 - **Watchdog**: si un sensor deja de publicar, se trata como obstáculo (no saber qué hay enfrente es tan peligroso como ver algo). Si nadie manda órdenes de velocidad, se manda cero, porque el DiffDrive de Gazebo no tiene timeout y seguiría con la última orden.
 - **Tiempo simulado (`use_sim_time`)**: los nodos usan el reloj de Gazebo (`/clock`). Si la simulación va lenta (RTF < 1), todo va lento por igual y los tiempos siguen siendo coherentes.
+- **Remapeo**: renombrar un tópico al lanzar un nodo, sin tocar su código. La ruta "cree" que publica en `/cmd_vel`, pero ROS lo entrega en `/cmd_vel_auto`.
+- **Servicio**: comunicación pregunta → respuesta (como un botón con confirmación), a diferencia de un tópico, que es un flujo continuo. `Trigger` no lleva datos y responde `success` y `message`; `SetBool` lleva un `true`/`false`.
+- **QoS *transient_local*** ("mensaje pegado"): el publicador guarda el último mensaje y se lo entrega a quien se suscriba después. Se usa en `/mode`, que solo se publica cuando cambia.
+- **Doble llave**: una acción solo se ejecuta si dos condiciones independientes dicen "sí" a la vez. Aquí, volver a AUTO exige que el operador lo pida **y** que los sensores confirmen el camino libre. El humano decide *cuándo*; los sensores confirman que *es seguro*.
+- **Launch por capas**: el launch del mundo solo levanta el ambiente; el launch del sistema lo incluye y agrega componentes, orquestadores y seguridad. Un solo comando para el sistema completo y cada archivo con una sola responsabilidad.
 
 #### Mensaje `aruco_opencv_msgs/msg/ArucoDetection`
 
-Mensaje que publica el nodo `aruco_opencv` cada vez que la cámara detecta uno o más marcadores, y que recibe el nodo `inspector`. Se obtiene con `ros2 interface show aruco_opencv_msgs/msg/ArucoDetection`.
+Mensaje que publica el nodo `aruco_opencv` cada vez que la cámara detecta uno o más marcadores, y que recibirá el nodo `inspector`. Se obtiene con `ros2 interface show aruco_opencv_msgs/msg/ArucoDetection`.
 
 | Campo | Qué es | Para qué se usa |
 |---|---|---|
@@ -1360,106 +1442,87 @@ Los valores `0 0 0 1` que muestra `ros2 interface show` en la orientación son l
 | 1 | Instalar `twist_mux` y `aruco_opencv` | ✅ |
 | 2 | Crear el paquete `colmibot_inspect` | ✅ |
 | 3 | Nodo `tof_to_range` | ✅ |
-| 4 | Nodo `safety_stop` | ✅ |
+| 4 | Nodo `safety_stop` | ✅ (umbral por sensor desde el paso 6) |
 | 5 | Experimento de distancia de paro | ✅ parcial (0.1–0.4 m/s) |
-| 6 | `mode_manager` + ajuste a la ruta | |
-| 7 | Marcador ArUco en Gazebo | |
-| 8 | Nodo `inspector` (foto, clasificación, decisión, alerta) | |
+| 6 | `mode_manager`, launch del sistema completo y conexión de la ruta | ✅ (PR #17) |
+| 7 | Marcador ArUco en Gazebo | 🔄 marcadores y `aruco_opencv` hechos por Elena (PR #16); falta integrarlos al launch completo |
+| 8 | Nodo `inspector` (foto, clasificación, decisión, alerta) | pendiente |
 
 ### Modificaciones
 
-- **Nuevo paquete** `src/colmibot_inspect` (ament_python; dependencias `rclpy`, `sensor_msgs`, `geometry_msgs`, `std_msgs`, `nav_msgs`).
-- **`colmibot_inspect/tof_to_range.py`**: un solo nodo para los 3 ToF. Por cada `LaserScan` publica un `Range` con el mínimo de los rayos válidos, `radiation_type = INFRARED`, `field_of_view = angle_max − angle_min` (0.4712 rad = 27°, igual que el VL53L1X), `min_range`/`max_range` del scan y el mismo `header` (hora y `frame_id`). Cualquier rayo `-inf` o menor que `range_min` → `-inf`; ningún rayo válido → `+inf`; `NaN` se ignora.
-- **`colmibot_inspect/safety_stop.py`**: se coloca entre la fuente de velocidad (`/cmd_vel_mux`) y `/cmd_vel`. Parámetros: `stop_distance` 0.28 m, `resume_distance` 0.33 m, `range_timeout` 0.3 s, `cmd_timeout` 0.5 s, `rate` 20 Hz. Solo anula el avance (`linear.x > 0`); girar y retroceder siguen permitidos. Publica siempre en `/cmd_vel` y el estado en `/safety/obstacle` (`std_msgs/Bool`).
-- **`colmibot_inspect/brake_test.py`**: experimento automático de frenado. Para cada velocidad (0.1–0.5 m/s, 3 corridas): retrocede hasta que el ToF central marca 1.2 m, espera, avanza a velocidad constante (sigue mandando avance aun con el freno activo, como lo haría la ruta) y registra la distancia del ToF al activarse el freno y al quedar quieto. Guarda `~/colmibot_logs/frenado.csv`. La v3 mantiene el rumbo con un control proporcional sobre el yaw de `/odom`, se realinea antes de cada corrida, limita la reversa a 2 m y marca como válidas solo las corridas disparadas por el ToF central.
-- **`setup.py`** de `colmibot_inspect`: ejecutables `tof_to_range`, `safety_stop` y `brake_test`.
+**Pasos 2–5**
+- **Nuevo paquete** `src/colmibot_inspect` (ament_python).
+- **`tof_to_range.py`**: un solo nodo para los 3 ToF. Por cada `LaserScan` publica un `Range` con el mínimo de los rayos válidos, `radiation_type = INFRARED`, `field_of_view = angle_max − angle_min` (0.4712 rad = 27°, igual que el VL53L1X), `min_range`/`max_range` del scan y el mismo `header`. Cualquier rayo `-inf` o menor que `range_min` → `-inf`; ningún rayo válido → `+inf`; `NaN` se ignora.
+- **`safety_stop.py`**: freno entre `/cmd_vel_mux` y `/cmd_vel` (ver [3. Seguridad](#3-seguridad)).
+- **`brake_test.py`**: experimento automático de frenado. Para cada velocidad (0.1–0.5 m/s, 3 corridas): retrocede hasta que el ToF central marca 1.2 m, espera, avanza a velocidad constante y registra la distancia del ToF al activarse el freno y al quedar quieto. Guarda `~/colmibot_logs/frenado.csv`. La v3 mantiene el rumbo con un control proporcional sobre el yaw de `/odom`, se realinea antes de cada corrida, limita la reversa a 2 m y marca como válidas solo las corridas disparadas por el ToF central.
+
+**Paso 6**
+- **`mode_manager.py`** (nuevo): interruptor AUTO/MANUAL, servicios, doble llave, paro de emergencia, registro CSV (ver [2. Orquestadores](#2-orquestadores)).
+- **`safety_stop.py`**: parámetros nuevos `lateral_sensors` (`[left, right]`), `lateral_stop_distance` (0.20) y `lateral_resume_distance` (0.25); umbral por sensor.
+- **`launch/colmibot_escenarioLab.launch.py`** (nuevo): incluye el mundo y lanza `tof_to_range`, `joy_node`, `play_station_turtle_controller` (→ `/cmd_vel_teleop`), `mode_manager`, `ruta_escenarioLab` (→ `/cmd_vel_auto`, solo con `ruta:=true`) y `safety_stop`. Argumentos: `ruta` (false), `obstaculos` (true), `persona_fija` (true).
+- **`setup.py`**: ejecutable `mode_manager` e instalación de la carpeta `launch/`. **`package.xml`**: `std_srvs` y dependencias del launch (`launch`, `launch_ros`, `robot_description`, `colmibotbasics`, `joy`).
+- **`robot_description/launch/gazebo_escenarioLab.launch.py`**: sin `joy_node` ni control PS (solo ambiente); argumento `persona_fija`.
+- **`robot_description/worlds/persona_fija.sdf`** (nuevo): persona estática en (4.50, −0.25).
+- **`robot_description/worlds/obstaculo_regreso.sdf`**: la caja pasa de x = 2.50 a 2.40.
+- **`ruta_escenarioLab.py`**: sin cambios.
 
 ### Comandos para ejecución
 
-1. Instalar dependencias y compilar:
+#### Sistema completo (desde el paso 6)
 
-   ```bash
-   sudo apt update
-   sudo apt install -y ros-jazzy-twist-mux ros-jazzy-aruco-opencv
-   cd ~/Documents/colmibot_ws
-   colcon build --symlink-install --packages-select colmibot_inspect
-   source install/setup.bash
-   ros2 pkg executables colmibot_inspect
-   ```
+En cada terminal, primero: `cd ~/Documents/colmibot_ws && source install/setup.bash`. Antes de lanzar, `pgrep -af "gz sim"` debe salir vacío.
 
-2. **Terminal 1**, simulación (verificar antes que `pgrep -af "gz sim"` y `ros2 node list` salgan vacíos):
+```bash
+# Compilar (después de un pull o de cambiar setup.py / package.xml / archivos nuevos)
+colcon build --symlink-install
+source install/setup.bash
 
-   ```bash
-   export LIBGL_ALWAYS_SOFTWARE=1
-   ros2 launch robot_description gazebo_worP.launch.py
-   ```
+# Validar los archivos editados antes de lanzar (ahorra esperar a Gazebo para encontrar un error de dedo)
+python3 -m py_compile src/colmibot_inspect/colmibot_inspect/*.py src/colmibot_inspect/launch/*.py && echo OK
+```
 
-3. **Terminal 2**, convertir los ToF:
+| Terminal | Para qué | Comando |
+|---|---|---|
+| T1 | Sistema completo | `export LIBGL_ALWAYS_SOFTWARE=1 && ros2 launch colmibot_inspect colmibot_escenarioLab.launch.py ruta:=true` |
+| T2 | Tablero del modo | `ros2 topic echo /mode --qos-durability transient_local --qos-reliability reliable` |
+| T3 | Teclado (para MANUAL) | `ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -p speed:=0.1 -p turn:=0.5 -r cmd_vel:=/cmd_vel_teleop` |
+| T4 | Operador: servicios y obstáculos | ver la tabla siguiente |
 
-   ```bash
-   ros2 run colmibot_inspect tof_to_range --ros-args -p use_sim_time:=true
-   ```
+Variantes del launch: sin `ruta:=true` (manejo manual), `obstaculos:=false` (pasillo despejado), `persona_fija:=false` (persona que cruza con timers).
 
-4. **Terminal 3**, verificar:
+| Para… | Comando |
+|---|---|
+| Pasar a MANUAL | `ros2 service call /colmibot/request_manual std_srvs/srv/Trigger` |
+| Volver a AUTO (doble llave) | `ros2 service call /colmibot/resume_auto std_srvs/srv/Trigger` |
+| Paro de emergencia / liberarlo | `ros2 service call /colmibot/estop std_srvs/srv/SetBool "{data: true}"` / `"{data: false}"` (ojo: un espacio entre `SetBool` y las comillas) |
+| Quitar la persona (simula al operador) | `ros2 run ros_gz_sim remove --ros-args -p world_name:=escenarioLab -p entity_name:=persona_fija` |
+| Quitar la caja roja | `ros2 run ros_gz_sim remove --ros-args -p world_name:=escenarioLab -p entity_name:=obstaculo_regreso` |
+| Ver el registro de modos | `tail -8 ~/colmibot_logs/modos.csv` |
+| Ver solo los eventos clave del launch | `grep -E "Waypoint\|Tarea\|OBSTACULO\|Camino libre\|Modo" ~/.ros/log/latest/launch.log` |
+| Revisar quién publica a las ruedas (solo `safety_stop`) | `ros2 topic info /cmd_vel -v \| grep -E "Node name\|Publisher count"` |
+| Seguir la orden eslabón por eslabón | `ros2 topic echo /cmd_vel_auto --once --field linear.x` (luego `/cmd_vel_mux` y `/cmd_vel`) |
+| Ver todo un nodo (subs, pubs, servicios) | `ros2 node info /mode_manager` |
+| Grafo en vivo | `rqt_graph` ("Nodes/Topics (all)") |
 
-   ```bash
-   ros2 topic echo /tof/center/range --once
-   ros2 topic echo /tof/left/range --once
-   ros2 topic echo /tof/right/range --once
-   ros2 topic hz /tof/center/range
-   ```
+#### Pruebas por nodo (pasos 3–5, sin `mode_manager`)
 
-5. **Terminal 4**, el freno:
-
-   ```bash
-   ros2 run colmibot_inspect safety_stop --ros-args -p use_sim_time:=true
-   ```
-
-6. **Terminal 5**, el teclado **conectado a la entrada del freno** (el remapeo `-r cmd_vel:=/cmd_vel_mux` es obligatorio):
-
-   ```bash
-   ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -p speed:=0.1 -p turn:=0.5 -r cmd_vel:=/cmd_vel_mux
-   ```
-
-7. Verificar la conexión antes de manejar: en `/cmd_vel_mux` solo debe publicar `teleop_twist_keyboard`, y en `/cmd_vel` solo `safety_stop` (más `play_station_turtle_controller`, que sin control físico no publica):
-
-   ```bash
-   ros2 topic info /cmd_vel -v | grep -E "Node name|Publisher count"
-   ros2 topic info /cmd_vel_mux -v | grep -E "Node name|Publisher count"
-   ```
-
-8. Mantener presionada `i` hacia las cajas: el robot frena y `safety_stop` muestra `OBSTACULO -> avance bloqueado`. Ya parado, `i` no avanza; `j`/`l` giran y `,` retrocede hasta que aparece `Camino libre`.
-
-   > Con el teclado hay que **mantener presionada** la tecla: `teleop_twist_keyboard` publica una orden por pulsación y `safety_stop` manda cero si no recibe órdenes en 0.5 s simulados (`cmd_timeout`, el "pedal de hombre muerto"). Solo para pruebas con teclado se puede alargar con `-p cmd_timeout:=2.0`.
-
-#### Comandos de prueba (resumen)
-
-En cada terminal, primero: `cd ~/Documents/colmibot_ws && source install/setup.bash`
+Para probar el freno solo, con el mundo de pruebas. Aquí el teclado va directo a la entrada del freno (`/cmd_vel_mux`) porque no hay `mode_manager`.
 
 | Terminal | Comando |
 |---|---|
-| 0. Revisar que no haya otra simulación (deben salir vacíos) | `pgrep -af "gz sim"` y `ros2 node list` |
 | 1. Simulación | `export LIBGL_ALWAYS_SOFTWARE=1 && ros2 launch robot_description gazebo_worP.launch.py` |
 | 2. ToF → Range | `ros2 run colmibot_inspect tof_to_range --ros-args -p use_sim_time:=true` |
 | 3. Freno | `ros2 run colmibot_inspect safety_stop --ros-args -p use_sim_time:=true` |
 | 4. Teclado | `ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -p speed:=0.1 -p turn:=0.5 -r cmd_vel:=/cmd_vel_mux` |
-| 5. Monitoreo | ver la tabla siguiente |
 
 | Para ver… | Comando |
 |---|---|
 | Distancia de un ToF en vivo | `ros2 topic echo /tof/center/range --field range` (o `left`, `right`) |
-| Una sola lectura completa | `ros2 topic echo /tof/center/range --once` |
 | Si el freno está activo | `ros2 topic echo /safety/obstacle` |
-| Qué llega a los motores | `ros2 topic echo /cmd_vel` |
-| Quién publica a los motores (debe ser solo `safety_stop`) | `ros2 topic info /cmd_vel -v \| grep -E "Node name\|Publisher count"` |
-| Quién publica a la entrada del freno | `ros2 topic info /cmd_vel_mux -v \| grep -E "Node name\|Publisher count"` |
-| Frecuencia de un tópico (reloj real) | `ros2 topic hz /tof/center/range` |
 | Probar el freno sin teclado (avance constante a 0.1 m/s) | `ros2 topic pub -r 20 /cmd_vel_mux geometry_msgs/msg/Twist "{linear: {x: 0.1}}"` |
-| Detener esa publicación | `Ctrl+C` (a los 0.5 s simulados el freno manda cero) |
 | Freno con umbrales distintos | `ros2 run colmibot_inspect safety_stop --ros-args -p use_sim_time:=true -p stop_distance:=0.25 -p resume_distance:=0.30` |
-| Reiniciar el robot a su posición inicial | `Ctrl+C` en la terminal 1 y volver a lanzar la simulación |
 
-_(Pendiente: experimento de frenado y flujo completo.)_
+> Con el teclado hay que **mantener presionada** la tecla: `teleop_twist_keyboard` publica una orden por pulsación y el sistema manda cero si no recibe órdenes en 0.5 s simulados ("pedal de hombre muerto").
 
 ### Resultados
 
@@ -1472,20 +1535,19 @@ _(Pendiente: experimento de frenado y flujo completo.)_
 | Derecho | Rescue Randy | 2.248 m | Coincide con la geometría: ~2.44 m al centro de Randy menos ~0.2 m de su cuerpo |
 
 - Todos los campos del `Range` son correctos: `frame_id` = `tof_*_link`, `radiation_type` = 1 (INFRARED), `field_of_view` = 0.4712 rad, rango 0.04–4.0 m.
-- **Frecuencia:** `/tof/center/scan` ≈ 7.6 Hz y `/tof/center/range` ≈ 6.8 Hz (reloj real), con huecos de hasta 0.4 s entre mensajes. El sensor está configurado a 20 Hz en tiempo simulado; la diferencia se debe a que la simulación iba a RTF ≈ 0.38, no al nodo (las dos frecuencias son casi iguales).
+- **Frecuencia:** `/tof/center/scan` ≈ 7.6 Hz y `/tof/center/range` ≈ 6.8 Hz (reloj real), con huecos de hasta 0.4 s entre mensajes. El sensor está configurado a 20 Hz en tiempo simulado; la diferencia se debe a que la simulación iba a RTF ≈ 0.38, no al nodo.
 
 #### `safety_stop` (prueba con teclado a 0.1 m/s hacia las cajas)
 
 | Evento en el log | Significado |
 |---|---|
-| `OBSTACULO ... {'center': 'sin datos', 'left': 'sin datos', 'right': 'sin datos'}` al arrancar | El watchdog bloquea mientras no llegan lecturas de los ToF (falla segura); se libera ~1.6 s después, al llegar los primeros datos |
+| `OBSTACULO ... {'center': 'sin datos', 'left': 'sin datos', 'right': 'sin datos'}` al arrancar | El watchdog bloquea mientras no llegan lecturas de los ToF (falla segura); se libera ~1.6 s después |
 | `OBSTACULO ... {'center': '0.279 m'}` | Primer frenado: la primera lectura por debajo de 0.28 m |
 | `Camino libre` | Al retroceder, todos los ToF superan 0.33 m (histéresis) |
 | `OBSTACULO ... {'center': '0.271 m'}` | Segundo frenado |
 
 - El robot se detiene frente a las cajas y no vuelve a avanzar con `i`; girar y retroceder siguen permitidos.
-- La lectura que dispara el freno varía (0.279 y 0.271 m) porque a 0.1 m/s el robot avanza ~5 mm entre lecturas (20 Hz simulados), más el ruido de ±5 mm. La distancia final, ya detenido, se mide en el experimento de frenado.
-- Las marcas de tiempo del log usan el reloj del sistema, no el simulado.
+- La lectura que dispara el freno varía (0.279 y 0.271 m) porque a 0.1 m/s el robot avanza ~5 mm entre lecturas, más el ruido de ±5 mm.
 
 #### Experimento de frenado (`brake_test`, `prueba.sdf`, umbral 0.28 m)
 
@@ -1498,65 +1560,115 @@ Corridas válidas: 1–10 (la 11 se disparó con el ToF central a 0.304 m, es de
 | 0.3 | 3 | 0.265 | 0.247 | 1.0 | **3.3** | 3 |
 | 0.4 | 1 | 0.274 | 0.243 | – | **3.7** | 4 |
 
-- El **sobrepaso crece con la velocidad** y queda cerca de **v × 0.1 s**, es decir, unos **2 ciclos de 0.05 s** de retraso entre que el objeto entra al umbral y que el robot se detiene: uno porque el ToF mide cada 0.05 s y otro porque el freno decide cada 0.05 s. Coincide con la predicción previa (~1 cm a 0.1 m/s).
-- A 0.4 m/s el robot queda a ~24 cm del obstáculo: con el umbral de 28 cm sigue habiendo ~24 cm de margen. Para un margen mínimo M a velocidad v, el umbral debería ser ≥ M + v × 0.1 s (más el frenado físico en el robot real).
+- El **sobrepaso crece con la velocidad** y queda cerca de **v × 0.1 s**, es decir, unos **2 ciclos de 0.05 s** de retraso: uno porque el ToF mide cada 0.05 s y otro porque el freno decide cada 0.05 s.
+- Para un margen mínimo M a velocidad v, el umbral debería ser ≥ M + v × 0.1 s (más el frenado físico en el robot real).
 - No se observó deslizamiento: el DiffDrive de Gazebo detiene las ruedas en seco (sin límite de aceleración).
-- **Velocidad recomendada para los siguientes pasos: máximo 0.3 m/s en AUTO** (0.1–0.2 m/s en manual con teclado). Es la velocidad más alta con 3 corridas válidas y sin desvío de rumbo; con el umbral de 0.28 m el robot queda a ≥ ~24.5 cm del obstáculo (sobrepaso ≈ 3.3 cm). A 0.4–0.5 m/s los frenazos desviaron el rumbo y faltan datos. Las rutas de Tania ya respetan este límite (escenario 1: 0.14–0.30 m/s; escenario Lab: 0.10–0.25 m/s). Regla general: umbral ≥ margen deseado + v × 0.1 s.
-- **Hallazgo:** a 0.4–0.5 m/s, los frenazos en seco desviaron el rumbo del robot corrida tras corrida (probablemente por las ruedas locas), hasta que un ToF lateral disparó el freno con el central sin ver las cajas. La v3 de `brake_test` corrige el rumbo; queda pendiente repetir 0.4 y 0.5 m/s.
+- **Velocidad recomendada: máximo 0.3 m/s en AUTO** (0.1–0.2 m/s en manual). Con el umbral de 0.28 m el robot queda a ≥ ~24.5 cm del obstáculo. `mode_manager` aplica estos límites (0.3 en AUTO, 0.2 en MANUAL). Las rutas de Tania ya los respetan (escenario 1: 0.14–0.30 m/s; escenario Lab: 0.10–0.25 m/s).
+- **Hallazgo:** a 0.4–0.5 m/s los frenazos en seco desviaron el rumbo del robot hasta que un ToF lateral disparó el freno. La v3 de `brake_test` corrige el rumbo; queda pendiente repetir 0.4 y 0.5 m/s.
+
+#### `mode_manager` con teclado (`escenarioLab`, sin ruta ni obstáculos)
+
+| # | Prueba | Resultado |
+|---|---|---|
+| 1 | `/mode` al arrancar | `AUTO`, recibido tarde gracias a *transient_local* ✅ |
+| 2 | En AUTO, mantener `i` en el teclado | El robot **no se mueve**: el teclado llega a la entrada desconectada y nadie publica en `/cmd_vel_auto` ✅ |
+| 3 | `request_manual` y teclado con `speed:=0.5` | `AUTO -> MANUAL`; `/cmd_vel_mux` deja pasar **0.2** (recorte) ✅ |
+| 4 | En MANUAL, avanzar hacia la pared | El freno actúa también en MANUAL (center 0.277 m, right 0.270 m); `resume_auto` → `success=False` (center 0.273, right 0.261) ✅ |
+| 5 | De espaldas a la pared, `resume_auto` | `MANUAL -> AUTO` (doble llave OK) ✅ |
+| 6 | `estop true` / `false` | Con el paro el teclado no mueve el robot; al liberarlo queda en MANUAL ✅ |
+| 7 | `modos.csv` | 6 filas: `cambio_modo` ×3, `resume_rechazado`, `estop_on`, `estop_off`. `tiempo_manual_s` = 629.6 s simulados. Con las horas reales: RTF ≈ 0.41 ✅ |
+
+#### Recorrido completo (`escenarioLab`, `ruta:=true`, con obstáculos)
+
+Eventos del log (`launch.log`) en orden:
+
+| Momento | Log | Resultado |
+|---|---|---|
+| Persona en x = 4.5 | `OBSTACULO center 0.258 m` → `AUTO -> MANUAL (regla temporal)` → `remove persona_fija` → `resume_auto: MANUAL -> AUTO` | ✅ |
+| Poste gris 2 | Sin frenado (umbral lateral 0.20 m) | ✅ (antes: falso positivo con right = 0.272 m) |
+| Punto de control 2 | `Waypoint 2 alcanzado en (3.03, -0.25)` → `Camara apuntando a (3.0, 0.35). Ejecutando tarea (3.0s)` → `Tarea completada` | ✅ (antes de la regla nueva, se cortaba a media maniobra) |
+| Caja roja (2.40) | `Alineado (IMU) hacia WP 3` → **al empezar a avanzar**: `OBSTACULO center 0.277 m` → `AUTO -> MANUAL` | ✅ |
+| Rodeo manual | El operador rodea la caja por el lado libre con el teclado, la deja ~30 cm detrás y llama `resume_auto` | La ruta se realinea sola hacia el waypoint 3 y continúa ✅ |
+
+- Retraso entre el freno y el paso a MANUAL: ~0.5 s simulados (`obstacle_hold`), ~1.7 s reales con RTF ≈ 0.35.
+- Con render por software, la persona creada después de abrir Gazebo **no se dibujó**, aunque existía y los ToF la detectaron (aparece en el *Entity Tree*).
 
 ### Problemas, soluciones y limitaciones
 
 #### Problemas y soluciones
 
-- **`git pull`: "Could not resolve hostname github.com"**: la VM perdió la red o el DNS (pasa al dormir la Mac o cambiar de Wi-Fi). Diagnóstico con `ping -c 3 8.8.8.8` y `ping -c 3 github.com`; solución con `nmcli networking off && nmcli networking on`, desconectando y conectando el cable en VirtualBox (Dispositivos → Red) o con `sudo systemctl restart systemd-resolved`.
+**Pasos 1–5**
+- **`git pull`: "Could not resolve hostname github.com"**: la VM perdió la red o el DNS. Diagnóstico con `ping -c 3 8.8.8.8` y `ping -c 3 github.com`; solución con `nmcli networking off && nmcli networking on`, desconectando y conectando el cable en VirtualBox (Dispositivos → Red) o con `sudo systemctl restart systemd-resolved`.
 - **`apt install` parecía trabado en "Setting up ros-jazzy-aruco-opencv"**: solo tardaba en terminar la configuración. Esperar; si de verdad se traba, `sudo dpkg --configure -a`.
-- **El robot no frenaba y llegó hasta las cajas**: el teclado se lanzó sin el remapeo y publicaba directo en `/cmd_vel`, junto con `safety_stop` (3 publicadores en `ros2 topic info /cmd_vel`). Los dos "se peleaban": mientras se presionaba `i` ganaba el teclado, y al soltar ganaban los ceros del freno. Solución: lanzar el teclado con `-r cmd_vel:=/cmd_vel_mux` y verificar con `ros2 topic info` que **solo `safety_stop`** publica velocidades a los motores. Lección: en `/cmd_vel` debe haber un único publicador.
-- **`ros2 node list` no mostraba `brake_test`** aunque estaba corriendo: el *daemon* de ROS 2 (proceso de fondo que guarda la lista de nodos) estaba desactualizado. Solución: `ros2 daemon stop && ros2 daemon start`. El daemon solo afecta lo que muestran los comandos `ros2`, no la comunicación entre nodos.
-- **`ModuleNotFoundError: No module named 'colmibot_imspect'`**: error de dedo en `setup.py`. En un *traceback*, la última línea dice la causa. Además, con `--symlink-install` un archivo `.py` **nuevo** requiere volver a compilar.
-- **El experimento se quedó en AVANZAR sin mover el robot**: se reinició Gazebo sin reiniciar `safety_stop`. Al reiniciar, el reloj simulado vuelve a 0 y el temporizador de `safety_stop` quedó esperando un tiempo "viejo". Solución: **al reiniciar Gazebo, reiniciar todos los nodos con `use_sim_time`**.
-- **`brake_test` v1 retrocedió sin parar**: el robot no miraba a las cajas y el ToF central pasó a `+inf`, así que nunca se cumplía "≥ 1.2 m". La v2 limita la reversa a 2 m y reporta su estado.
-- **El robot se desvió a 0.4–0.5 m/s** y el freno se disparó por un ToF lateral: la v3 mantiene el rumbo y marca las corridas no válidas.
-- **Frecuencia baja de los ToF**: no es un error del nodo sino de la carga de la VM (RTF bajo). Por eso los nodos usan `use_sim_time:=true` y el experimento se medirá en tiempo simulado.
+- **El robot no frenaba y llegó hasta las cajas**: el teclado se lanzó sin el remapeo y publicaba directo en `/cmd_vel`, junto con `safety_stop`. Los dos "se peleaban". Solución: remapear y verificar con `ros2 topic info` que **solo `safety_stop`** publica a los motores. Lección: en `/cmd_vel` debe haber un único publicador.
+- **`ros2 node list` no mostraba `brake_test`** aunque estaba corriendo: el *daemon* de ROS 2 estaba desactualizado. Solución: `ros2 daemon stop && ros2 daemon start`.
+- **`ModuleNotFoundError: No module named 'colmibot_imspect'`**: error de dedo en `setup.py`. En un *traceback*, la última línea dice la causa. Con `--symlink-install` un archivo `.py` **nuevo** requiere volver a compilar.
+- **El experimento se quedó en AVANZAR sin mover el robot**: se reinició Gazebo sin reiniciar `safety_stop`; el reloj simulado volvió a 0. Solución: **al reiniciar Gazebo, reiniciar todos los nodos con `use_sim_time`**.
+- **`brake_test` v1 retrocedió sin parar** (el ToF central pasó a `+inf`): la v2 limita la reversa a 2 m.
+- **El robot se desvió a 0.4–0.5 m/s** y el freno se disparó por un ToF lateral: la v3 mantiene el rumbo.
+- **Frecuencia baja de los ToF**: es la carga de la VM (RTF bajo), no el nodo. Por eso todo usa `use_sim_time:=true`.
+
+**Paso 6**
+- **`mode_manager` y `safety_stop` no aparecían en `ros2 node list`**: las terminales se abrieron antes del `colcon build` y su `source` no conocía el ejecutable nuevo. `colcon build` se hace una vez, pero `source install/setup.bash` vale **solo en la terminal donde se corre**; tras cada build, las terminales abiertas deben repetirlo.
+- **`ros2 topic echo /mode --qos-durability transient_local` se quedaba esperando**: con cualquier opción `--qos-*`, `echo` usa el perfil `sensor_data` (*best effort*), y un suscriptor *best effort* no recibe el mensaje guardado de un publicador *transient_local*. Solución: agregar `--qos-reliability reliable`.
+- **`The passed service type is invalid`** al llamar `estop`: faltaba un espacio entre `SetBool` y `"{data: true}"`.
+- **Con `ruta:=true` olvidado el robot no se movía**: el launch arranca sin ruta por defecto (para manejar a mano). AUTO sin ruta = cero.
+- **Al lanzar todo junto, el robot pasaba a MANUAL al arrancar**: los ToF tardan en mandar datos, `safety_stop` reporta "sin datos" (obstáculo, correcto para el freno) y la regla temporal lo tomaba como obstáculo real. Solución: la regla solo se "arma" tras recibir lecturas de los 3 ToF.
+- **Frenado falso junto al poste gris 2**: el ToF derecho (a 30°) ve la cara del poste de lado, a 0.272 m. Solución: umbral lateral de 0.20 m.
+- **La persona que cruza se iba antes de que llegara el robot**: los `TimerAction` del launch usan **reloj real**, y con la simulación a ~0.4× el robot recorre mucho menos de lo esperado. Solución: `persona_fija`, que se queda hasta que el operador la quita (no depende del RTF).
+- **El robot pasaba a MANUAL a media maniobra en el punto de control 2**: la regla "obstáculo > 0.5 s → MANUAL" no distinguía entre *querer avanzar y no poder* y *girar con algo cerca*. Solución: exigir además que la ruta pida avanzar. Ver también la limitación de objetos cerca de un punto de control.
+- **Archivos dañados al copiar y pegar** (el código de `mode_manager` dentro del launch, `***` en la línea 2, XML duplicado en `persona_fija.sdf`, `Error parsing XML ... Line number=63`): pegar bloques largos en la terminal o entre pestañas de VS Code falla fácil. Soluciones: descargar archivos completos en lugar de pegar, editar por número de línea solo cambios pequeños y validar antes de lanzar con `python3 -m py_compile ... && echo OK` (y `python3 -c "import xml.dom.minidom as m; m.parse('archivo.sdf')"` para XML). Con Gazebo tardando minutos en abrir, encontrar el error antes ahorra mucho tiempo.
 
 #### Limitaciones
 
-- El **mínimo de 9 rayos** sesga la distancia ~1 cm hacia abajo por el ruido (aceptable: es hacia el lado seguro).
-- El `gpu_lidar` ve la **malla visual** de los objetos, no su colisión; la distancia a objetos con malla (tarima) depende de cómo está dibujada.
-- Los ToF solo cubren el frente: conos de 27° centrados en 0° y ±30°. **Puntos ciegos** de 43° a 90° de cada lado y atrás.
+- **Objetos cerca de un punto de control.** Si un objeto queda muy cerca de un punto de control (a menos de ~40 cm antes de donde el robot debe detenerse a inspeccionar), el sistema de seguridad detiene al robot unos centímetros antes de llegar. El robot no corre riesgo de chocar, pero puede saltarse la inspección y pedir ayuda al operador, y que ocurra o no varía entre corridas. Por eso, el pasillo frente a cada punto de control (postes con ArUco) debe mantenerse despejado; en planta esto se traduce en una regla operativa de "zona libre" frente a cada estación de inspección.
+
+  *Detalle técnico:* el freno detiene al robot cuando su centro está a 0.095 m (posición del ToF) + 0.28 m del objeto, y la ruta da el punto por alcanzado solo dentro de ±0.035 m del waypoint. Si la cara del objeto está a menos de 0.095 + 0.28 − 0.035 = **0.34 m** del waypoint, en la dirección de llegada, el freno actúa antes de la meta y el resultado depende del deslizamiento del frenado (0–2.5 cm). Con la caja en x = 2.50 (cara a 0.325 m del punto 2) el robot llegó por suerte; con x = 2.40 (0.425 m) primero llega, hace la TAREA y después se topa con la caja. **Margen recomendado: ≥ 0.40 m.**
+
+  ![Riesgo de un obstáculo junto al punto de control 2](docs/img/riesgo_caja_punto2.png)
+
+- **Puntos ciegos:** los ToF solo cubren el frente (conos de 27° en 0° y ±30°): de 43° a 90° de cada lado y atrás no ven. Al rodear un obstáculo en MANUAL, una vez que queda detrás o muy de lado ya no lo detectan.
 - Los ToF van a 7.5 cm de altura: no detectan objetos sin altura (el derrame).
-- Con la VM cargada, la simulación corre a ~0.4× tiempo real; los tiempos en reloj real no son representativos del robot.
-- `cmd_timeout` (0.5 s simulados): con el teclado, el robot avanza un tramo por pulsación si no se mantiene la tecla. Es intencional (pedal de hombre muerto); el control de PS y la ruta publican a 20 Hz y no se ven afectados.
-- **Medición del experimento:** `brake_test` marca el disparo al recibir `/safety/obstacle`, que se publica en el mismo ciclo en que el freno manda cero; por eso las columnas `avance_tras_disparo` (odometría) y `v_real_disparo` salieron en 0.0 y no se usan. La métrica válida es la distancia final del ToF comparada con el umbral. Pendiente: revisar si `/odom` reporta la velocidad (`twist`) del robot (relevante para H1).
-- Con 6 GB de RAM, la simulación corrió a RTF ≈ 0.28–0.32 durante el experimento.
+- El **mínimo de 9 rayos** sesga la distancia ~1 cm hacia abajo por el ruido (hacia el lado seguro).
+- El `gpu_lidar` ve la **malla visual** de los objetos, no su colisión.
+- Con la VM cargada, la simulación corre a ~0.3–0.4× tiempo real; los tiempos en reloj real no son representativos, y los `TimerAction` de los launch (reloj real) no coinciden con el avance del robot.
+- `cmd_timeout` / `source_timeout`: con el teclado hay que mantener la tecla (pedal de hombre muerto). El control PS y la ruta publican a 20 Hz y no se ven afectados.
+- **Medición del experimento:** las columnas `avance_tras_disparo` y `v_real_disparo` de `brake_test` salieron en 0.0 y no se usan; la métrica válida es la distancia final del ToF. Pendiente: revisar si `/odom` reporta `twist` (relevante para H1).
 - Si `safety_stop` se cae, el DiffDrive de Gazebo sigue con la última orden. En el robot real, el ESP32 debe tener su propio timeout.
-- El detector de color no distingue cajas, tarimas y la persona geométrica (todas caen en el rango HSV de "cartón"); por eso el ArUco es el que decide.
+- El detector de color no distingue cajas, tarimas y la persona geométrica; por eso el ArUco es el que decide.
+- **La regla temporal de MANUAL** usa la intención de la ruta (`linear.x > 0`); un obstáculo que aparece mientras el robot gira no pide ayuda hasta que la ruta intenta avanzar. Es intencional: el freno sigue protegiendo.
+- **Cada maniobra manual suma error a la odometría** (la ruta usa *dead reckoning*); justo lo que H4 busca corregir con ArUco.
+- `tiempo_manual_s` del registro está en segundos simulados; para la tesis se reportan también las horas reales (`hora_real`).
 
 ### Preguntas abiertas para el equipo
 
 Cambios propuestos que dependen del trabajo de otros integrantes o que se dejaron para el final de la fase.
 
-#### Para Tania (ruta `ruta_escenario1` y mundos)
-1. **Destino de la velocidad:** la ruta publica directo en `/cmd_vel`, igual que el control de PS del mismo launch, y ambos se "pelean". ¿Podemos remapear la ruta a `/cmd_vel_auto` para que pase por el selector de modo (`mode_manager`) y por el freno (`safety_stop`)?
-2. **Detección de obstáculos:** `tof_callback` usa solo el ToF central y descarta `inf` y lecturas menores a `range_min`, así que ignoraría un obstáculo pegado al sensor. ¿Podemos sustituirlo por una suscripción a `/safety/obstacle` (`std_msgs/Bool`)?
-3. **Pausa en modo manual:** ¿podemos hacer que la ruta escuche `/mode` y, en MANUAL, congele su máquina de estados (sin avanzar `indice_wp`) pero siga integrando la posición, para retomar el waypoint pendiente al volver a AUTO?
-4. **Puntos de control en la ruta:** los waypoints son solo `(x, y)`. ¿Podemos agregar una acción opcional, por ejemplo `(x, y, "mirar izquierda/derecha", foto)`, para que el robot gire hacia el estante, tome la foto y lea el ArUco?
-5. **ArUco en `escenario1.sdf`:** ¿en qué estantes y a qué altura colocamos los marcadores? A ~1 m (centro del pasillo) un marcador de 10 cm se ve de ~46 px. A 28 cm la cámara solo ve hasta ~27 cm de altura, y el centro de las cajas sobre tarima está a ~29 cm.
+#### Resueltas en el paso 6
+- **Ruta → `/cmd_vel_auto`, pausa en MANUAL y `/safety/obstacle` (Tania, preguntas 1–3):** resuelto sin cambiar `ruta_escenarioLab.py`: el launch completo la remapea y `mode_manager` decide si sus órdenes pasan. La pausa sale sola por ser de lazo cerrado.
+- **Puntos de control en la ruta (Tania, pregunta 4):** `ruta_escenarioLab` ya los tiene (`objetivo_xy`, `ticks`: GIRAR_A_OBJETIVO + TAREA).
+- **Umbral por sensor (equipo):** aplicado: central 0.28/0.33 m, laterales 0.20/0.25 m.
+- **Paro por obstáculo → MANUAL (equipo):** sí, pero solo cuando la ruta quiere avanzar y no puede.
+- **Control PS en el launch de `escenarioLab` (equipo):** va a `/cmd_vel_teleop` desde el launch completo.
+
+#### Acuerdos con Elena (respuestas del PR #16)
+1. **Rango de color:** el detector es una heurística de color y forma: describe lo detectado en la alerta (cuántas cajas, dónde) y **el ArUco decide**.
+2. **Integración:** `detect_boxes()` se usará como librería desde el `inspector`, sin modificar su nodo.
+3. **Botones del control PS:** **X** (mantener) para moverse en MANUAL, **Cuadrado** para pedir volver a AUTO (`resume_auto`), **Círculo** para el paro de emergencia (`estop`, siempre activo). Confirmar los índices con `ros2 topic echo /joy` antes de fijarlos.
+
+#### Para Tania
+1. **Cambio en el launch:** `gazebo_escenarioLab.launch.py` ahora es solo el ambiente. Para manejar con el control PS o correr la ruta con freno: `ros2 launch colmibot_inspect colmibot_escenarioLab.launch.py [ruta:=true]`.
+2. **Obstáculos:** la caja pasó a x = 2.40 (a 2.50 quedaba a 0.325 m del punto de control 2) y se agregó `persona_fija`. Al colocar obstáculos nuevos, dejar **≥ 0.40 m** libres antes de cada punto de control. ¿De acuerdo?
+3. **Timers en reloj real:** los `TimerAction` no siguen el tiempo simulado. ¿Pasamos los obstáculos que deben aparecer "de regreso" a un disparador por posición del robot o por evento, en lugar de por tiempo?
+4. **Estado de la ruta para el `inspector` (paso 8):** el inspector necesita saber cuándo la ruta está en `TAREA` (punto de control planeado) para tomar la foto ahí. ¿Podemos agregar a `ruta_escenarioLab` un publicador `/ruta/estado` (`std_msgs/String`) con el estado y el waypoint actual?
+5. **ArUco en `escenario1.sdf`:** en `escenarioLab` ya están (Elena). ¿En qué estantes y a qué altura van en `escenario1`?
 6. **`wheel_separation`:** el URDF dice 0.174 m y el CAD ~0.178–0.186 m. ¿Cuál es el valor real?
 
-#### Para Elena (cámara y `box_detector`)
-1. **Rango de color:** el rango HSV de cartón (H 5–25, S 40–220, V 60–245) también acepta la persona geométrica (H 13, S 198), la textura de la tarima de `prueba.sdf` (73 % de sus píxeles) y las tarimas de `escenario1` (H 14, S 161, V 97). Propuesta: usar el detector solo para describir lo detectado en la alerta, y el ArUco para decidir. ¿De acuerdo?
-2. **Integración:** el nodo `box_detector` solo escribe en el log. Proponemos usar `detect_boxes()` como librería desde el nodo `inspector`, sin modificar su nodo. ¿Algún inconveniente?
-3. **Control de PS:** en el diseño nuevo, el control está bloqueado en AUTO y se habilita al pasar a MANUAL, y un botón pide volver a AUTO (solo si el camino está libre). ¿Qué botones usamos para "reanudar AUTO" y para "paro de emergencia" (este último activo siempre)?
-
-**Respuestas (Elena)**
-1. **Rango de color:** de acuerdo. El detector es una heurística de color y forma, no un clasificador: cualquier cosa café/naranja y rectangular pasa. Lo dejamos para *describir* lo detectado en la alerta (cuántas cajas, dónde, en píxeles), y el ArUco decide. 
-2. **Integración:** sin inconveniente. 
-3. **Control de PS:** propuesta: **X** (mantener) para moverse en MANUAL, como ya hace `colmibot_controller`; **Cuadrado** para pedir volver a AUTO; **Círculo** para el paro de emergencia, siempre activo. Los índices dependen del control y del driver: confirmarlos con `ros2 topic echo /joy` antes de fijarlos en el código.
+#### Para Elena
+1. **Botones en el código:** ¿agregamos a `play_station_turtle_controller` (o a un nodo pequeño) que Cuadrado llame `/colmibot/resume_auto` y Círculo `/colmibot/estop`?
+2. **Paso 7:** integrar `aruco.launch.py` al launch completo y revisar `alinear_aruco.py` para H4. ¿Lo vemos juntos?
 
 #### Para todo el equipo
-1. **Umbral por sensor:** ¿central 28 cm y laterales 20 cm? Un objeto en el cono lateral solo se cruza en el camino si está a menos de ~20 cm.
-2. **Paro por obstáculo:** ¿todo paro termina en MANUAL, con la foto y lo detectado en la alerta? Los ArUco "oficiales" se leerían en los puntos de control planeados.
-3. **Puntos ciegos:** los ToF no cubren de 43° a 90° de cada lado ni la parte trasera. Al girar sobre su eje, el robot podría rozar algo que está a un lado. ¿Lo aceptamos como limitación de la v1?
-4. **Control de PS en el launch:** `play_station_turtle_controller` sigue publicando en `/cmd_vel` y se brincaría el freno si se conecta un control. ¿Lo remapeamos a `/cmd_vel_teleop` en `gazebo_worP.launch.py` y `gazebo_escenario1.launch.py`?
-5. **Repetir el experimento a 0.4 y 0.5 m/s** con `brake_test` v3 (`-p speeds:="[0.4, 0.5]"`), y con `max_linear_acceleration` en el DiffDrive para parecerse a los Pololu reales.
-6. **Inercia realista:** el DiffDrive no tiene límite de aceleración, así que en simulación el robot frena en seco. ¿Agregamos `max_linear_acceleration` para parecerse a los Pololu reales, o corremos el experimento de las dos formas?
+1. **Puntos ciegos:** los ToF no cubren de 43° a 90° de cada lado ni atrás. ¿Lo aceptamos como limitación de la v1?
+2. **Control PS en `gazebo_worP.launch.py` y `gazebo_escenario1.launch.py`:** siguen publicando en `/cmd_vel` y se brincarían el freno con un control conectado. ¿Les hacemos un launch completo como el de `escenarioLab`?
+3. **Repetir el experimento a 0.4 y 0.5 m/s** con `brake_test` v3 y con `max_linear_acceleration` en el DiffDrive para parecerse a los Pololu reales.
