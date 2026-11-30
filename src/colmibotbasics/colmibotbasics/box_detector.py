@@ -1,27 +1,5 @@
-"""Heuristic cardboard-box detector (demo).
+# Heurística para detectar cajas de cartón.
 
-Approach:
-  1. Keep pixels whose colour looks like cardboard (brown/tan in HSV).
-  2. Clean the mask and find connected blobs.
-  3. Split touching boxes: find long straight edges inside the cardboard
-     area (Canny + HoughLinesP). A line is a "seam" only if the brightness
-     on its two sides differs, both near (12 px) and farther away (20 px);
-     text or tape has the same box on both sides and is not a seam. Each
-     seam is grown along its direction while the two sides still differ,
-     then the mask is cut along it.
-  4. Keep blobs that are large and box-shaped: they fill most of their
-     rotated bounding rectangle and their outline simplifies to 4-6 corners
-     (4 = one face seen head-on, 6 = a box seen at an angle).
-
-Seams only exist where neighbouring boxes look different (different shade
-or lighting, or a visible gap). Identical boxes under flat lighting still
-merge into one blob. A box seen at an angle may be split into its two
-visible faces when they are lit differently.
-
-Limitations: anything cardboard-coloured and roughly rectangular counts
-(wooden tables, some skin tones, beige walls). Coordinates are pixels, not
-meters. Use the "Box Controls" sliders to tune the colour range live.
-"""
 import cv2
 import numpy as np
 
@@ -58,9 +36,8 @@ SEAM_MIN_CONTRAST = 5            # grey levels; a seam separates two different
 
 CONTROLS_WINDOW = "Box Controls"
 
-
 def cardboard_mask(frame, hsv_low=HSV_LOW, hsv_high=HSV_HIGH):
-    """Binary mask of pixels in the cardboard colour range."""
+    """Identificar los pixeles de la imagen que tienen colores parecidos al cartón"""
     blurred = cv2.GaussianBlur(frame, (5, 5), 0)
     hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
     mask = cv2.inRange(hsv, np.array(hsv_low), np.array(hsv_high))
@@ -74,11 +51,7 @@ def cardboard_mask(frame, hsv_low=HSV_LOW, hsv_high=HSV_HIGH):
 
 
 def _sides(gray, mask, px, py, nx, ny, offset=SEAM_SIDE_OFFSET):
-    """Sample both sides of a line at points (px, py) along normal (nx, ny).
-
-    Returns (in_image, side_a_cardboard, side_b_cardboard, abs_brightness_diff),
-    one value per point.
-    """
+    """Analizar los pixeles entre lo que podría ser una división de la caja"""
     h, w = gray.shape
     ax = np.round(px + offset * nx).astype(int)
     ay = np.round(py + offset * ny).astype(int)
@@ -93,7 +66,7 @@ def _sides(gray, mask, px, py, nx, ny, offset=SEAM_SIDE_OFFSET):
 
 
 def _is_seam(gray, mask, x1, y1, x2, y2):
-    """True if the line separates two cardboard areas of different brightness."""
+    """Determinar si una línea detectada podría ser una separación entre dos cajas"""
     length = np.hypot(x2 - x1, y2 - y1)
     if length == 0:
         return False
@@ -119,11 +92,7 @@ def _is_seam(gray, mask, x1, y1, x2, y2):
 
 
 def _grow_seam(gray, mask, x1, y1, x2, y2):
-    """Extend a seam piece along its direction while it still separates two shades.
-
-    Hough returns only pieces of each seam; without this, the cut stops short
-    of corners and T-junctions and leaves bridges between boxes.
-    """
+    """Extender la línea detectada hasta sus extremos reales"""
     length = np.hypot(x2 - x1, y2 - y1)
     ux, uy = (x2 - x1) / length, (y2 - y1) / length       # unit direction
     nx, ny = -uy, ux                                        # unit normal
@@ -149,7 +118,7 @@ def _grow_seam(gray, mask, x1, y1, x2, y2):
 
 
 def seam_lines(frame, mask):
-    """Mask of long straight edges inside (or on the border of) the cardboard area."""
+    """Encontrar todas las líneas divisoras entre las cajas."""
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     gray = cv2.GaussianBlur(gray, (5, 5), 0)
     edges = cv2.Canny(gray, CANNY_LOW, CANNY_HIGH)
@@ -174,7 +143,7 @@ def seam_lines(frame, mask):
 
 
 def split_touching(frame, mask):
-    """Cut the mask along seams so touching boxes become separate blobs."""
+    """Separar las cajas que están juntas en la máscara"""
     cut = cv2.bitwise_and(mask, cv2.bitwise_not(seam_lines(frame, mask)))
     # Remove thin bridges and slivers left between the pieces.
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
@@ -182,7 +151,7 @@ def split_touching(frame, mask):
 
 
 def find_boxes(mask):
-    """Return detection dicts for box-shaped blobs in the mask."""
+    """Determinar si las figuras tienen formas parecidas a las de una caja (características geométricas)"""
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     detections = []
 
@@ -231,11 +200,7 @@ def find_boxes(mask):
 
 
 def detect_boxes(frame, hsv_low=HSV_LOW, hsv_high=HSV_HIGH):
-    """Return (annotated_frame, mask, detections).
-
-    The returned mask already has the seam cuts (black lines), so the
-    "Cardboard Mask" window shows how touching boxes were separated.
-    """
+    """Detectar cajas en una imagen"""
     mask = cardboard_mask(frame, hsv_low, hsv_high)
     if SPLIT_TOUCHING:
         mask = split_touching(frame, mask)
@@ -244,6 +209,7 @@ def detect_boxes(frame, hsv_low=HSV_LOW, hsv_high=HSV_HIGH):
 
 
 def draw_detections(frame, detections):
+    """Dibujar el contorno de la caja y su centroide."""
     output = frame.copy()
     for det in detections:
         x1, y1, x2, y2 = det["bbox"]

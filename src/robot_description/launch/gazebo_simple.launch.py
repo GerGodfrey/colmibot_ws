@@ -1,20 +1,3 @@
-"""Colmibot simplificado en Gazebo, pensado para la VM de Parallels.
-
-Usa colmibot_gazebo.urdf: mismos joints, DiffDrive y sensores (IMU, cámara,
-ToF x3) que robot_description.urdf, pero con primitivas (cajas, cilindros,
-esferas) en lugar de mallas. Los tópicos son los mismos que con el modelo
-completo, así que box_detector y ruta_escenario1 funcionan sin cambios.
-
-Argumentos:
-  mundo:=prueba|escenario1   mundo a cargar               [prueba]
-  control:=true|false        joystick + colmibot_controller [true]
-                             (usar false con ruta_escenario1, porque ambos
-                             publican en /cmd_vel)
-
-Ejemplos:
-  ros2 launch robot_description gazebo_simple.launch.py
-  ros2 launch robot_description gazebo_simple.launch.py mundo:=escenario1 control:=false
-"""
 import os
 
 from ament_index_python.packages import get_package_share_directory
@@ -31,13 +14,14 @@ from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-# Pose inicial por mundo: (x, y, z, yaw). Coincide con los otros launch.
+# Pose inicial por mundo: (x, y, z, yaw)
+# z: altura inicial del robot
 MUNDOS = {
     "prueba": ("prueba.sdf", ("-1.0", "0.0", "0.1", "0.0")),
     "escenario1": ("escenario1.sdf", ("6.5", "4.5", "0.1", "-1.5708")),
 }
 
-
+# Iniciar Gazebo en el escenario elegido e insertar el colmibot en la posición inicial correspondiente.
 def lanzar_gazebo(context):
     pkg = get_package_share_directory("robot_description")
     mundo = LaunchConfiguration("mundo").perform(context)
