@@ -10,7 +10,7 @@ from launch.actions import (
 )
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 
 
@@ -23,6 +23,7 @@ def generate_launch_description():
     bridge_config = os.path.join(pkg, "config", "gz_bridge.yaml")
     world_path = os.path.join(pkg, "worlds", "escenarioLab.sdf")
     persona_sdf = os.path.join(pkg, "worlds", "persona_geometrica.sdf")
+    persona_fija_sdf = os.path.join(pkg, "worlds", "persona_fija.sdf")
     obstaculo_sdf = os.path.join(pkg, "worlds", "obstaculo_regreso.sdf")
     gz_launch = os.path.join(get_package_share_directory("ros_gz_sim"), "launch", "gz_sim.launch.py")
 
@@ -32,6 +33,29 @@ def generate_launch_description():
         description="Activa (true) o desactiva (false) la persona y el obstaculo de regreso",
     )
     usar_obstaculos = IfCondition(LaunchConfiguration("obstaculos"))
+
+    persona_fija_arg = DeclareLaunchArgument(
+        "persona_fija",
+        default_value="true",
+        description="true: persona quieta sobre la ruta en (4.50, -0.25) hasta que el operador "
+                    "la quite; false: persona que cruza con timers de reloj real",
+    )
+    # La persona fija no depende del RTF: aparece al inicio y se queda.
+    usar_persona_fija = IfCondition(PythonExpression([
+        "'", LaunchConfiguration("obstaculos"), "' == 'true' and '",
+        LaunchConfiguration("persona_fija"), "' == 'true'"]))
+    # La persona que cruza usa TimerAction (reloj real): con RTF ~0.4 se va antes
+    # de que llegue el robot. Queda como opcion con persona_fija:=false.
+    usar_persona_cruza = IfCondition(PythonExpression([
+        "'", LaunchConfiguration("obstaculos"), "' == 'true' and '",
+        LaunchConfiguration("persona_fija"), "' == 'false'"]))
+
+    crear_persona_fija = Node(
+        package="ros_gz_sim",
+        executable="create",
+        output="screen",
+        arguments=["-file", persona_fija_sdf, "-name", "persona_fija"],
+    )
 
     crear_persona = Node(
         package="ros_gz_sim",
@@ -90,6 +114,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         obstaculos_arg,
+        persona_fija_arg,
         AppendEnvironmentVariable("GZ_SIM_RESOURCE_PATH", os.path.dirname(pkg)),
         AppendEnvironmentVariable("GZ_SIM_RESOURCE_PATH", os.path.join(pkg, "models")),
         IncludeLaunchDescription(
@@ -116,11 +141,12 @@ def generate_launch_description():
             ],
         ),
         # Secuencia sincronizada tras apertura de GUI
-        TimerAction(period=15.0, actions=[crear_persona], condition=usar_obstaculos),
-        TimerAction(period=19.5, actions=[detener_persona_centro], condition=usar_obstaculos),
-        TimerAction(period=25.0, actions=[regresar_persona], condition=usar_obstaculos),
-        TimerAction(period=29.5, actions=[detener_persona_origen], condition=usar_obstaculos),
-        TimerAction(period=30.0, actions=[eliminar_persona], condition=usar_obstaculos),
+        TimerAction(period=5.0, actions=[crear_persona_fija], condition=usar_persona_fija),
+        TimerAction(period=15.0, actions=[crear_persona], condition=usar_persona_cruza),
+        TimerAction(period=19.5, actions=[detener_persona_centro], condition=usar_persona_cruza),
+        TimerAction(period=25.0, actions=[regresar_persona], condition=usar_persona_cruza),
+        TimerAction(period=29.5, actions=[detener_persona_origen], condition=usar_persona_cruza),
+        TimerAction(period=30.0, actions=[eliminar_persona], condition=usar_persona_cruza),
         TimerAction(period=35.0, actions=[crear_obstaculo], condition=usar_obstaculos),
 
         Node(
@@ -129,11 +155,8 @@ def generate_launch_description():
             output="screen",
             parameters=[{"config_file": bridge_config, "use_sim_time": True}],
         ),
-        Node(package="joy", executable="joy_node", output="screen"),
-        Node(
-            package="colmibotbasics",
-            executable="play_station_turtle_controller",
-            output="screen",
-            remappings=[("/turtle1/cmd_vel", "/cmd_vel")],
-        ),
+        # El control PS (joy_node + play_station_turtle_controller) ya no se lanza aqui:
+        # este archivo es solo el AMBIENTE (mundo, robot, puente, obstaculos).
+        # El sistema completo (control PS, freno, modos, ruta) se lanza con:
+        #   ros2 launch colmibot_inspect colmibot_escenarioLab.launch.py
     ])

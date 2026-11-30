@@ -3,7 +3,7 @@
   <model name="obstaculo_regreso">
     <static>true</static>
     <link name="caja_obstaculo">
-      <pose>2.50 -0.25 0.20 0 0 0</pose>
+      <pose>2.40 -0.25 0.20 0 0 0</pose>
       <collision name="col">
         <geometry><box><size>0.35 0.35 0.40</size></box></geometry>
       </collision>
