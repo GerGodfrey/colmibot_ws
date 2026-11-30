@@ -875,13 +875,30 @@
     <origin xyz="0.056 0 0.138" rpy="0 0.106 0" />
   </joint>
 
+  <!-- Frame óptico de la cámara (convención de OpenCV y REP 103 para cámaras:
+       z hacia adelante, x a la derecha, y hacia abajo). La imagen y camera_info
+       se publican con este frame para que las poses de aruco_opencv
+       (que usan esa convención) queden bien orientadas en TF y RViz.
+       El sensor sigue en camera_link, que mira a lo largo de su +X. -->
+  <link name="camera_optical_link">
+    <inertial>
+      <mass value="0.001" />
+      <inertia ixx="1e-7" ixy="0" ixz="0" iyy="1e-7" iyz="0" izz="1e-7" />
+    </inertial>
+  </link>
+  <joint name="camera_optical_joint" type="fixed">
+    <parent link="camera_link" />
+    <child link="camera_optical_link" />
+    <origin xyz="0 0 0" rpy="-1.5708 0 -1.5708" />
+  </joint>
+
   <gazebo reference="camera_link">
     <sensor name="front_camera" type="camera">
       <always_on>true</always_on>
       <update_rate>10</update_rate>
       <visualize>true</visualize>
       <topic>/camera/image_raw</topic>
-      <gz_frame_id>camera_link</gz_frame_id>
+      <gz_frame_id>camera_optical_link</gz_frame_id>
       <camera>
         <!-- C920: ~70° FOV horizontal -->
         <horizontal_fov>1.22</horizontal_fov>
