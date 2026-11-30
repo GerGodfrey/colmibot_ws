@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<!-- Generado con scripts/generar_marcadores_aruco.py; no editar a mano. -->
+<sdf version="1.9">
+  <model name="aruco_marker_0">
+    <static>true</static>
+    <link name="link">
+      <!-- Placa delgada en el plano XZ: la cara con el marcador mira hacia -Y.
+           Sin colisión: es una calcomanía sobre la caja. -->
+      <visual name="marcador">
+        <geometry>
+          <box><size>0.12 0.002 0.12</size></box>
+        </geometry>
+        <material>
+          <ambient>1 1 1 1</ambient>
+          <diffuse>1 1 1 1</diffuse>
+          <specular>0 0 0 1</specular>
+          <pbr>
+            <metal>
+              <albedo_map>model://aruco_marker_0/materials/textures/aruco_marker_0.png</albedo_map>
+              <metalness>0</metalness>
+              <roughness>1</roughness>
+            </metal>
+          </pbr>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>
