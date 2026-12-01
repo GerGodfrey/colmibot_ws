@@ -1,10 +1,4 @@
-"""Nodo alinear_aruco: inspección de un grupo de cajas marcado con un ArUco.
-
-  1. ALINEAR: se acomoda de frente al marcador, a target_distance (medir -> moverse -> medir).
-  2. RETROCEDER: en línea recta hasta distancia_foto, donde la cámara ve todo el grupo.
-  3. FOTO: con el robot quieto, guarda la imagen y corre detect_boxes().
-  4. REGRESAR: vuelve a la pose donde empezó la inspección, para seguir con la ruta.
-"""
+"""Nodo alinear_aruco: inspección de un grupo de cajas marcado con un ArUco."""
 import math
 import os
 import time
@@ -52,8 +46,10 @@ class AlinearAruco(Node):
         self.auto_start = p("auto_start", True).value                 # empezar al ver un marcador
         self.foto_dir = os.path.expanduser(p("foto_dir", "~/colmibot_fotos").value)
         cmd_topic = p("cmd_vel_topic", "/cmd_vel").value
+        foto_topic = p("foto_topic", "/inspeccion/foto").value         # para box_detector u otros
 
         self.cmd_pub = self.create_publisher(Twist, cmd_topic, 10)
+        self.foto_pub = self.create_publisher(Image, foto_topic, 10)
         self.estado_pub = self.create_publisher(String, "~/estado", 10)
         self.create_subscription(ArucoDetection, "/aruco_detections", self.on_detection, 10)
         self.create_subscription(Odometry, "/odom", self.on_odom, 10)
@@ -275,6 +271,10 @@ class AlinearAruco(Node):
         if self.last_image is None:
             self.get_logger().warn("No hay imagen de la cámara para la foto")
             return
+        # Publicar la foto: box_detector (image_topic:=/inspeccion/foto) la procesa
+        # y muestra sus ventanas; cualquier otro nodo también puede suscribirse.
+        self.foto_pub.publish(self.last_image)
+
         frame = self.bridge.imgmsg_to_cv2(self.last_image, desired_encoding="bgr8")
         anotada, _, cajas = detect_boxes(frame)
         os.makedirs(self.foto_dir, exist_ok=True)
