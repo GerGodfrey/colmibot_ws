@@ -1257,8 +1257,10 @@
           <height>480</height>
           <format>R8G8B8</format>
         </image>
+        <!-- near 0.10: no renderizar las piezas del propio robot (soporte de
+             la cámara, ToF) que quedan a menos de 5 cm del lente -->
         <clip>
-          <near>0.05</near>
+          <near>0.10</near>
           <far>20.0</far>
         </clip>
       </camera>
