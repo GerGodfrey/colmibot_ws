@@ -3,8 +3,10 @@
 Capas (ver docs/img/arquitectura_modo_dual.png):
   1. Ambiente      -> robot_description/gazebo_escenarioLab.launch.py
                       (Gazebo, robot, puente, obstaculos); con robot_simple:=true,
-                      gazebo_simple.launch.py mundo:=escenarioLab (VM, sin obstaculos)
-  2. Componentes   -> tof_to_range, control PS (joy_node + play_station_turtle_controller),
+                      gazebo_simple.launch.py mundo:=escenarioLab (VM) + los mismos
+                      obstaculos (persona fija o que cruza, y caja de regreso)
+  2. Componentes   -> tof_to_range, control PS (joy_node + colmibot_controller: mover
+                      solo mientras se mantiene X; sirve en MANUAL),
                       aruco_opencv y box_detector (si inspeccion:=true)
   3. Orquestadores -> mode_manager (AUTO/MANUAL), si ruta:=true ruta_escenarioLab y,
                       si inspeccion:=true, alinear_aruco (la ruta lo llama en cada
@@ -31,7 +33,8 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import (DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription,
+                            TimerAction)
 from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
@@ -39,7 +42,11 @@ from launch_ros.actions import Node
 
 
 def generate_launch_description():
-    launch_dir = os.path.join(get_package_share_directory('robot_description'), 'launch')
+    pkg_desc = get_package_share_directory('robot_description')
+    launch_dir = os.path.join(pkg_desc, 'launch')
+    persona_fija_sdf = os.path.join(pkg_desc, 'worlds', 'persona_fija.sdf')
+    obstaculo_sdf = os.path.join(pkg_desc, 'worlds', 'obstaculo_regreso.sdf')
+    persona_sdf = os.path.join(pkg_desc, 'worlds', 'persona_geometrica.sdf')
     mundo = os.path.join(launch_dir, 'gazebo_escenarioLab.launch.py')
     mundo_simple = os.path.join(launch_dir, 'gazebo_simple.launch.py')
     aruco = os.path.join(launch_dir, 'aruco.launch.py')
@@ -50,6 +57,22 @@ def generate_launch_description():
     inspeccion = LaunchConfiguration('inspeccion')
     robot_simple = LaunchConfiguration('robot_simple')
     sim = {'use_sim_time': True}
+    # Obstaculos con el robot simple (los mismos que gazebo_escenarioLab.launch.py)
+    simple_obstaculos = IfCondition(PythonExpression([
+        "'", robot_simple, "' == 'true' and '", obstaculos, "' == 'true'"]))
+    simple_persona = IfCondition(PythonExpression([
+        "'", robot_simple, "' == 'true' and '", obstaculos, "' == 'true' and '",
+        persona_fija, "' == 'true'"]))
+    simple_persona_cruza = IfCondition(PythonExpression([
+        "'", robot_simple, "' == 'true' and '", obstaculos, "' == 'true' and '",
+        persona_fija, "' == 'false'"]))
+
+    def mover_persona(vel_y):
+        return ExecuteProcess(
+            cmd=['gz', 'topic', '-t', '/model/persona_geometrica/cmd_vel',
+                 '-m', 'gz.msgs.Twist', '-p', f'linear: {{y: {vel_y}}}'],
+            output='screen')
+
     ver_cajas = IfCondition(PythonExpression([
         "'", inspeccion, "' == 'true' and '", LaunchConfiguration('ver_cajas'), "' == 'true'"]))
 
@@ -72,8 +95,8 @@ def generate_launch_description():
             description='Ventanas de box_detector con cada foto de inspeccion (true/false)'),
         DeclareLaunchArgument(
             'robot_simple', default_value='false',
-            description='true: robot sin mallas (gazebo_simple, para la VM de Parallels; '
-                        'sin persona ni caja de regreso)'),
+            description='true: robot sin mallas (gazebo_simple, para la VM de Parallels), '
+                        'con los mismos obstaculos'),
 
         # 1. Ambiente
         IncludeLaunchDescription(
@@ -85,14 +108,40 @@ def generate_launch_description():
             PythonLaunchDescriptionSource(mundo_simple),
             launch_arguments={'mundo': 'escenarioLab', 'control': 'false'}.items(),
             condition=IfCondition(robot_simple)),
+        # Obstaculos con el robot simple: mismos archivos y tiempos (reloj real) que
+        # gazebo_escenarioLab.launch.py, recorridos 6 s porque gazebo_simple inserta
+        # el robot a los 6 s. La caja se queda a los 35 s, como en el original.
+        TimerAction(period=11.0, condition=simple_persona, actions=[
+            Node(package='ros_gz_sim', executable='create', output='screen',
+                 arguments=['-file', persona_fija_sdf, '-name', 'persona_fija'])]),
+        # Persona que cruza (persona_fija:=false): aparece, se detiene en el centro
+        # del pasillo, regresa y desaparece. Con la VM lenta puede irse antes de
+        # que llegue el robot (por eso persona_fija es el valor por defecto).
+        TimerAction(period=21.0, condition=simple_persona_cruza, actions=[
+            Node(package='ros_gz_sim', executable='create', output='screen',
+                 arguments=['-file', persona_sdf, '-name', 'persona_geometrica'])]),
+        TimerAction(period=25.5, condition=simple_persona_cruza, actions=[mover_persona(0.0)]),
+        TimerAction(period=31.0, condition=simple_persona_cruza, actions=[mover_persona(-0.15)]),
+        TimerAction(period=35.5, condition=simple_persona_cruza, actions=[mover_persona(0.0)]),
+        TimerAction(period=36.0, condition=simple_persona_cruza, actions=[
+            Node(package='ros_gz_sim', executable='remove', output='screen',
+                 parameters=[{'world_name': 'escenarioLab',
+                              'entity_name': 'persona_geometrica',
+                              'entity_type': 'MODEL'}])]),
+        TimerAction(period=35.0, condition=simple_obstaculos, actions=[
+            Node(package='ros_gz_sim', executable='create', output='screen',
+                 arguments=['-file', obstaculo_sdf, '-name', 'obstaculo_regreso'])]),
 
         # 2. Componentes
         Node(package='colmibot_inspect', executable='tof_to_range',
              output='screen', parameters=[sim]),
         Node(package='joy', executable='joy_node', output='screen'),
-        Node(package='colmibotbasics', executable='play_station_turtle_controller',
+        # Control PS para MANUAL: mantener X y mover el stick. Publica solo
+        # mientras se mantiene X, asi convive con el teclado en /cmd_vel_teleop.
+        # mode_manager solo lo deja pasar en MANUAL (max 0.2 m/s, 0.5 rad/s).
+        Node(package='colmibotbasics', executable='colmibot_controller',
              output='screen',
-             remappings=[('/turtle1/cmd_vel', '/cmd_vel_teleop')]),
+             remappings=[('/cmd_vel', '/cmd_vel_teleop')]),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(aruco),
             condition=IfCondition(inspeccion)),

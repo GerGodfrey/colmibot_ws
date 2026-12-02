@@ -30,9 +30,13 @@ class ColmibotController(Node):
 
         self.last_joy_time = time.monotonic()
         self.command = Twist()
+        self.x_presionado = False
+        self.moviendo = False   # True mientras publica ordenes (X presionado)
 
-        # Publica continuamente y detiene el robot
-        # si se pierde la conexion con el control.
+        # Publica a 20 Hz solo mientras se mantiene X. Al soltarlo (o si se
+        # pierde la conexion con el control) manda un solo cero y se calla.
+        # Asi no tapa a otras fuentes en el mismo topico (p. ej. el teclado
+        # en /cmd_vel_teleop), y mode_manager frena solo si nadie publica.
         self.timer = self.create_timer(0.05, self.publish_command)
 
         self.get_logger().info('Control PlayStation listo')
@@ -43,6 +47,7 @@ class ColmibotController(Node):
     def joy_callback(self, msg):
         self.last_joy_time = time.monotonic()
         self.command = Twist()
+        self.x_presionado = False
 
         if len(msg.axes) <= max(AXIS_X, AXIS_Y):
             return
@@ -53,6 +58,7 @@ class ColmibotController(Node):
         # Solo mover mientras se presiona X
         if msg.buttons[BUTTON_X] == 0:
             return
+        self.x_presionado = True
 
         x = self.deadzone(msg.axes[AXIS_X])
         y = self.deadzone(msg.axes[AXIS_Y])
@@ -63,8 +69,14 @@ class ColmibotController(Node):
     def publish_command(self):
         if time.monotonic() - self.last_joy_time > TIMEOUT:
             self.command = Twist()
+            self.x_presionado = False
 
-        self.publisher.publish(self.command)
+        if self.x_presionado:
+            self.publisher.publish(self.command)
+            self.moviendo = True
+        elif self.moviendo:
+            self.publisher.publish(Twist())   # un solo cero al soltar X
+            self.moviendo = False
 
 
 def main(args=None):
