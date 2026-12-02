@@ -19,6 +19,8 @@ from launch_ros.actions import Node
 MUNDOS = {
     "prueba": ("prueba.sdf", ("-1.0", "0.0", "0.1", "0.0")),
     "escenario1": ("escenario1.sdf", ("6.5", "4.5", "0.1", "-1.5708")),
+    # Misma pose inicial que gazebo_escenarioLab.launch.py (sin persona ni obstáculo)
+    "escenarioLab": ("escenarioLab.sdf", ("5.5", "0.25", "0.1", "-1.5708")),
 }
 
 # Iniciar Gazebo en el escenario elegido e insertar el colmibot en la posición inicial correspondiente.
@@ -79,7 +81,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument("mundo", default_value="prueba",
-                              description="prueba | escenario1"),
+                              description="prueba | escenario1 | escenarioLab"),
         DeclareLaunchArgument("control", default_value="true",
                               description="Joystick + colmibot_controller"),
 
@@ -92,6 +94,7 @@ def generate_launch_description():
         SetEnvironmentVariable("MESA_LOADER_DRIVER_OVERRIDE", "kms_swrast"),
         SetEnvironmentVariable("QT_QPA_PLATFORM", "xcb"),
         # Para que Gazebo encuentre model://pallet y model://rescue_randy (prueba.sdf)
+        # y model://aruco_marker_N (escenarioLab)
         AppendEnvironmentVariable("GZ_SIM_RESOURCE_PATH", os.path.join(pkg, "models")),
 
         OpaqueFunction(function=lanzar_gazebo),
