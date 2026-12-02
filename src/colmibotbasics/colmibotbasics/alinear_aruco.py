@@ -1,4 +1,5 @@
 """Nodo alinear_aruco: inspección de un grupo de cajas marcado con un ArUco."""
+import json
 import math
 import os
 import time
@@ -50,6 +51,7 @@ class AlinearAruco(Node):
 
         self.cmd_pub = self.create_publisher(Twist, cmd_topic, 10)
         self.foto_pub = self.create_publisher(Image, foto_topic, 10)
+        self.resultado_pub = self.create_publisher(String, "/inspeccion/resultado", 10)
         self.estado_pub = self.create_publisher(String, "~/estado", 10)
         self.create_subscription(ArucoDetection, "/aruco_detections", self.on_detection, 10)
         self.create_subscription(Odometry, "/odom", self.on_odom, 10)
@@ -294,6 +296,9 @@ class AlinearAruco(Node):
         cv2.imwrite(base + "_cajas.png", anotada)
         resumen = [(c["center"], c["score"]) for c in cajas]
         self.get_logger().info(f"Foto: {base}.png — {len(cajas)} caja(s): {resumen}")
+        # Resultado para el panel u otros nodos (JSON en un String)
+        self.resultado_pub.publish(String(data=json.dumps({
+            "marker_id": self.marker_id, "cajas": len(cajas), "foto": base + ".png"})))
 
     # ------------------------------------------------------------------ utilidades
     @staticmethod

@@ -94,6 +94,9 @@ def generate_launch_description():
             'ver_cajas', default_value='true',
             description='Ventanas de box_detector con cada foto de inspeccion (true/false)'),
         DeclareLaunchArgument(
+            'panel', default_value='true',
+            description='Panel de operador: modo, botones AUTO/MANUAL/paro y cuenta de cajas'),
+        DeclareLaunchArgument(
             'robot_simple', default_value='false',
             description='true: robot sin mallas (gazebo_simple, para la VM de Parallels), '
                         'con los mismos obstaculos'),
@@ -169,6 +172,11 @@ def generate_launch_description():
                                'cmd_vel_topic': '/cmd_vel_auto',
                                'target_distance': 0.40}],
              condition=IfCondition(inspeccion)),
+
+        # Panel de operador (Tkinter): modo AUTO/MANUAL, botones para volver a AUTO,
+        # pasar a MANUAL y paro de emergencia, y cajas por punto de control.
+        Node(package='colmibotbasics', executable='panel_inspeccion',
+             output='screen', condition=IfCondition(LaunchConfiguration('panel'))),
 
         # 4. Seguridad
         Node(package='colmibot_inspect', executable='safety_stop',
