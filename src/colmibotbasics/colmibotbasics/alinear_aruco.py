@@ -154,9 +154,7 @@ class AlinearAruco(Node):
     def medir(self):
         if len(self.muestras_buf) < self.muestras:
             if self.now_s() > self.medir_limite:
-                self.set_estado("ERROR", f"perdí el marcador {self.marker_id}; quedo en espera")
-                self.alineado_id = self.marker_id
-                self.estado = "BUSCANDO"
+                self.abortar(f"perdí el marcador {self.marker_id}")
             return
 
         n = len(self.muestras_buf)
@@ -173,9 +171,7 @@ class AlinearAruco(Node):
             return
         self.intento += 1
         if self.intento > self.max_intentos:
-            self.set_estado("ERROR", f"no logré alinearme en {self.max_intentos} intentos")
-            self.alineado_id = self.marker_id
-            self.estado = "BUSCANDO"
+            self.abortar(f"no logré alinearme en {self.max_intentos} intentos")
             return
 
         self.ir_a(self.a_odom(plan.goal_f, plan.goal_l, plan.goal_yaw),
@@ -266,6 +262,21 @@ class AlinearAruco(Node):
         self.stop()
         self.set_estado("LISTO", f"inspección del marcador {self.marker_id} terminada")
         self.estado = "BUSCANDO"   # en espera de otro marcador o de ~/iniciar
+
+    def abortar(self, motivo):
+        """Falla la inspección: regresar a la pose inicial para que la ruta pueda seguir."""
+        self.stop()
+        self.alineado_id = self.marker_id   # con auto_start, no reintentar este marcador solo
+        self.get_logger().warn(f"ERROR {motivo}")
+        if self.regresar and self.inicio is not None:
+            self.ir_a(self.inicio, "REGRESANDO", self.velocidad_traslado, self.fin_fallo)
+        else:
+            self.fin_fallo()
+
+    def fin_fallo(self):
+        self.stop()
+        self.set_estado("FALLO", f"inspección del marcador {self.marker_id} sin foto")
+        self.estado = "BUSCANDO"
 
     def tomar_foto(self):
         if self.last_image is None:
