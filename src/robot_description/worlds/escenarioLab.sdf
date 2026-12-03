@@ -20,7 +20,7 @@
       <pose>3.0 0.0 6.0 0 0 0</pose>
       <diffuse>0.9 0.9 0.9 1</diffuse>
       <specular>0.3 0.3 0.3 1</specular>
-      <direction>-0.3 0.2 -0.9</direction>
+      <direction>0.3 0.6 -0.75</direction>
     </light>
 
     <!-- Plano base uniforme -->
@@ -79,7 +79,7 @@
         <collision name="col"><geometry><box><size>0.30 0.30 0.30</size></box></geometry></collision>
         <visual name="vis">
           <geometry><box><size>0.30 0.30 0.30</size></box></geometry>
-          <material><ambient>0.65 0.48 0.28 1</ambient><diffuse>0.65 0.48 0.28 1</diffuse></material>
+          <material><ambient>0.52 0.384 0.224 1</ambient><diffuse>0.52 0.384 0.224 1</diffuse></material>
         </visual>
       </link>
       <link name="g1_caja_inf_2">
@@ -87,7 +87,7 @@
         <collision name="col"><geometry><box><size>0.40 0.30 0.30</size></box></geometry></collision>
         <visual name="vis">
           <geometry><box><size>0.40 0.30 0.30</size></box></geometry>
-          <material><ambient>0.58 0.42 0.24 1</ambient><diffuse>0.58 0.42 0.24 1</diffuse></material>
+          <material><ambient>0.715 0.528 0.308 1</ambient><diffuse>0.715 0.528 0.308 1</diffuse></material>
         </visual>
       </link>
       <link name="g1_caja_inf_3">
@@ -95,7 +95,7 @@
         <collision name="col"><geometry><box><size>0.30 0.30 0.30</size></box></geometry></collision>
         <visual name="vis">
           <geometry><box><size>0.30 0.30 0.30</size></box></geometry>
-          <material><ambient>0.65 0.48 0.28 1</ambient><diffuse>0.65 0.48 0.28 1</diffuse></material>
+          <material><ambient>0.52 0.384 0.224 1</ambient><diffuse>0.52 0.384 0.224 1</diffuse></material>
         </visual>
       </link>
 
@@ -105,7 +105,7 @@
         <collision name="col"><geometry><box><size>0.30 0.30 0.30</size></box></geometry></collision>
         <visual name="vis">
           <geometry><box><size>0.30 0.30 0.30</size></box></geometry>
-          <material><ambient>0.72 0.55 0.34 1</ambient><diffuse>0.72 0.55 0.34 1</diffuse></material>
+          <material><ambient>0.618 0.456 0.266 1</ambient><diffuse>0.618 0.456 0.266 1</diffuse></material>
         </visual>
       </link>
       <link name="g1_caja_sup_2">
@@ -113,7 +113,7 @@
         <collision name="col"><geometry><box><size>0.40 0.30 0.30</size></box></geometry></collision>
         <visual name="vis">
           <geometry><box><size>0.40 0.30 0.30</size></box></geometry>
-          <material><ambient>0.62 0.45 0.26 1</ambient><diffuse>0.62 0.45 0.26 1</diffuse></material>
+          <material><ambient>0.442 0.326 0.190 1</ambient><diffuse>0.442 0.326 0.190 1</diffuse></material>
         </visual>
       </link>
     </model>
@@ -156,7 +156,7 @@
         <collision name="col"><geometry><box><size>0.30 0.30 0.30</size></box></geometry></collision>
         <visual name="vis">
           <geometry><box><size>0.30 0.30 0.30</size></box></geometry>
-          <material><ambient>0.65 0.48 0.28 1</ambient><diffuse>0.65 0.48 0.28 1</diffuse></material>
+          <material><ambient>0.52 0.384 0.224 1</ambient><diffuse>0.52 0.384 0.224 1</diffuse></material>
         </visual>
       </link>
       <link name="g2_caja_inf_2">
@@ -164,7 +164,7 @@
         <collision name="col"><geometry><box><size>0.40 0.30 0.30</size></box></geometry></collision>
         <visual name="vis">
           <geometry><box><size>0.40 0.30 0.30</size></box></geometry>
-          <material><ambient>0.58 0.42 0.24 1</ambient><diffuse>0.58 0.42 0.24 1</diffuse></material>
+          <material><ambient>0.715 0.528 0.308 1</ambient><diffuse>0.715 0.528 0.308 1</diffuse></material>
         </visual>
       </link>
       <link name="g2_caja_inf_3">
@@ -172,7 +172,7 @@
         <collision name="col"><geometry><box><size>0.30 0.30 0.30</size></box></geometry></collision>
         <visual name="vis">
           <geometry><box><size>0.30 0.30 0.30</size></box></geometry>
-          <material><ambient>0.65 0.48 0.28 1</ambient><diffuse>0.65 0.48 0.28 1</diffuse></material>
+          <material><ambient>0.52 0.384 0.224 1</ambient><diffuse>0.52 0.384 0.224 1</diffuse></material>
         </visual>
       </link>
 
@@ -182,7 +182,7 @@
         <collision name="col"><geometry><box><size>0.30 0.30 0.30</size></box></geometry></collision>
         <visual name="vis">
           <geometry><box><size>0.30 0.30 0.30</size></box></geometry>
-          <material><ambient>0.72 0.55 0.34 1</ambient><diffuse>0.72 0.55 0.34 1</diffuse></material>
+          <material><ambient>0.618 0.456 0.266 1</ambient><diffuse>0.618 0.456 0.266 1</diffuse></material>
         </visual>
       </link>
       <link name="g2_caja_sup_2">
@@ -190,7 +190,7 @@
         <collision name="col"><geometry><box><size>0.40 0.30 0.30</size></box></geometry></collision>
         <visual name="vis">
           <geometry><box><size>0.40 0.30 0.30</size></box></geometry>
-          <material><ambient>0.62 0.45 0.26 1</ambient><diffuse>0.62 0.45 0.26 1</diffuse></material>
+          <material><ambient>0.442 0.326 0.190 1</ambient><diffuse>0.442 0.326 0.190 1</diffuse></material>
         </visual>
       </link>
     </model>

@@ -990,7 +990,9 @@ colmibotbasics:
 **Modelo simplificado para Parallels**
 - `colmibot_gazebo.urdf`: 5 colisiones primitivas (caja, cilindros y esferas, medidas de las mallas STL) en lugar de 54 mallas; sin mallas visuales; mismos joints, DiffDrive y sensores (IMU, cámara, ToF ×3) que el modelo completo, así que los tópicos son iguales.
 - `gazebo_simple.launch.py`: argumentos `mundo:=prueba|escenario1` y `control:=true|false`, GUI con `ogre2`, y render por software para Parallels.
-
+- `gazebo_simple.launch.py`: nueva opción `mundo:=escenarioLab` (misma pose inicial que el launch de Tania, sin obstáculos).
+- `escenarioLab.sdf`: sol de frente a las cajas (`direction 0.3 0.6 -0.75`) y tonos distintos entre cajas vecinas (factores 0.68–1.10) para que el detector separe las 5 cajas de cada grupo.
+- Cámara: `near` de 0.05 a 0.10 m en los dos URDF.
 
 #### Cómo replicarlo
 
@@ -1497,6 +1499,29 @@ Se descartó `twist_mux`: en él el operador siempre tiene prioridad y no permit
 4. **Volver a AUTO**: `resume_auto` con doble llave (operador + sensores).
 5. Al reanudar, la ruta va al waypoint pendiente; si se topa con algo, vuelve al punto 2.
 
+#### Inspección en los puntos de control (Elena)
+
+Cuando la ruta llega a un punto de control, en lugar de quedarse 3 s quieta le cede el control a `alinear_aruco`:
+
+1. `ruta_escenarioLab` llega al waypoint, gira hacia las cajas y llama `/alinear_aruco/iniciar` (`std_srvs/Trigger`). Mientras tanto **deja de publicar** en `/cmd_vel_auto` para no pelear con `alinear_aruco`.
+2. `alinear_aruco` mide el marcador con `aruco_opencv` y se acomoda de frente a él, a 0.40 m. Para eso hace ciclos de medir (robot quieto) → moverse con odometría → volver a medir.
+3. Retrocede en línea recta hasta quedar a **1.25 m** de las cajas, donde la cámara ve el grupo completo (1 m de ancho × 0.60 m de alto).
+4. Espera 1 s quieto, toma la foto, la guarda en `~/colmibot_fotos/pc_<ID>_<fecha>.png` (y `_cajas.png` con las cajas marcadas) y la publica en `/inspeccion/foto`. `box_detector` la procesa.
+5. Regresa al punto donde empezó la inspección y publica `LISTO` en `/alinear_aruco/estado`. La ruta continúa al siguiente waypoint.
+
+`alinear_aruco` publica en `/cmd_vel_auto`, así que pasa por `mode_manager` (AUTO, máx. 0.3 m/s) y `safety_stop` como la ruta. Se acerca a 0.40 m del marcador para que el ToF central quede a ~0.36 m de las cajas, arriba del umbral de frenado (0.28 m).
+
+**Si algo falla:**
+
+| Caso | Qué hace |
+|---|---|
+| `alinear_aruco` no está corriendo o no ve ningún marcador | La ruta espera los 3 s de siempre (`TAREA`) y sigue |
+| Pierde el marcador o no se alinea en 5 intentos | Regresa al punto donde empezó y publica `FALLO`; la ruta sigue |
+| La inspección tarda más de 300 s (reloj real), p. ej. porque pasó a MANUAL | La ruta sigue sola |
+
+**Cambios en `ruta_escenarioLab` (Tania):** parámetro `inspeccion_aruco`, **apagado por defecto** (sin él, la ruta hace lo mismo que antes). Además publica `/ruta/estado` (`std_msgs/String`, transient_local) con el estado y el waypoint, p. ej. `"INSPECCION wp=2"`.
+
+
 ### 3. Seguridad
 
 #### `safety_stop`
@@ -1526,7 +1551,9 @@ Se coloca entre `/cmd_vel_mux` y `/cmd_vel` y es el **único** publicador de `/c
 | `joy_node` + `play_station_turtle_controller` | `joy`, `colmibotbasics` | Componentes | Control PS (`/joy`) | `/cmd_vel_teleop` | Control manual (manda hasta 2.0 m/s; `mode_manager` lo recorta a 0.2) | remapeo en el launch |
 | `teleop_twist_keyboard` | externo | Componentes | Teclado | `/cmd_vel_teleop` | Control manual sin joystick (terminal aparte) | `speed:=0.1`, `turn:=0.5` |
 | `aruco_opencv` | externo | Componentes | `/camera/image_raw` | `/aruco_detections` | Detecta los ArUco (configurado por Elena en `aruco_tracker.yaml`) | `marker_dict 4X4_50`, `marker_size 0.10` |
-| `ruta_escenarioLab` | `colmibotbasics` | Orquestadores | `/imu`, `/odom` | `/cmd_vel_auto` (remapeo) | Waypoints con puntos de control (GIRAR → AVANZAR → GIRAR_A_OBJETIVO → TAREA) | `ruta:=true` en el launch |
+| `ruta_escenarioLab` | `colmibotbasics` | Orquestadores | `/imu`, `/odom`, `/alinear_aruco/estado` | `/cmd_vel_auto` (remapeo), `/ruta/estado` | Waypoints con puntos de control (GIRAR → AVANZAR → GIRAR_A_OBJETIVO → INSPECCION o TAREA) | `ruta:=true`, `inspeccion_aruco` |
+| `alinear_aruco` | `colmibotbasics` | Orquestadores | `/aruco_detections`, `/odom`, `/camera/image_raw` | `/cmd_vel_auto`, `/inspeccion/foto`, `~/estado`, fotos en disco | Inspección del punto de control: alinear → retroceder → foto → regresar | `target_distance 0.40`, `distancia_foto 1.25`, `auto_start false` |
+| `box_detector` | `colmibotbasics` | Componentes | `/inspeccion/foto` | ventanas, log | Cuenta cajas en cada foto de inspección | `image_topic`, `log_all` |(GIRAR → AVANZAR → GIRAR_A_OBJETIVO → TAREA) | `ruta:=true` en el launch |
 | `mode_manager` | `colmibot_inspect` | Orquestadores | `/cmd_vel_auto`, `/cmd_vel_teleop`, ToF, `/safety/obstacle`, `/odom` | `/cmd_vel_mux`, `/mode`, `/estop_active`, servicios, CSV | Interruptor AUTO/MANUAL, doble llave, paro de emergencia | `auto_max_linear 0.3`, `manual_max_linear 0.2`, `obstacle_hold 0.5`, `manual_on_obstacle` |
 | `safety_stop` | `colmibot_inspect` | Seguridad | `/cmd_vel_mux`, ToF | `/cmd_vel`, `/safety/obstacle` | Freno por obstáculo, único publicador de `/cmd_vel` | `stop_distance 0.28`, `lateral_stop_distance 0.20` |
 | `brake_test` | `colmibot_inspect` | Herramienta | ToF central, `/safety/obstacle`, `/odom` | `/cmd_vel_mux`, CSV | Experimento de frenado (paso 5). **Se corre sin `mode_manager`** (los dos publican en `/cmd_vel_mux`) | `speeds` |
@@ -1572,7 +1599,7 @@ Los valores `0 0 0 1` que muestra `ros2 interface show` en la orientación son l
 | 4 | Nodo `safety_stop` | ✅ (umbral por sensor desde el paso 6) |
 | 5 | Experimento de distancia de paro | ✅ parcial (0.1–0.4 m/s) |
 | 6 | `mode_manager`, launch del sistema completo y conexión de la ruta | ✅ (PR #17) |
-| 7 | Marcador ArUco en Gazebo | 🔄 marcadores y `aruco_opencv` hechos por Elena (PR #16); falta integrarlos al launch completo |
+| 7 | Marcador ArUco en Gazebo e inspección en los puntos de control | ✅ marcadores, `aruco_opencv`, `alinear_aruco` e integración al launch completo (Elena) |
 | 8 | Nodo `inspector` (foto, clasificación, decisión, alerta) | pendiente |
 
 ### Modificaciones
@@ -1630,6 +1657,20 @@ Variantes del launch: sin `ruta:=true` (manejo manual), `obstaculos:=false` (pas
 | Seguir la orden eslabón por eslabón | `ros2 topic echo /cmd_vel_auto --once --field linear.x` (luego `/cmd_vel_mux` y `/cmd_vel`) |
 | Ver todo un nodo (subs, pubs, servicios) | `ros2 node info /mode_manager` |
 | Grafo en vivo | `rqt_graph` ("Nodes/Topics (all)") |
+
+Argumentos nuevos de `colmibot_escenarioLab.launch.py`:
+
+| Argumento | Por defecto | Qué hace |
+|---|---|---|
+| `inspeccion` | `true` | Lanza `aruco_opencv`, `alinear_aruco` y `box_detector`; la ruta les cede el control en los puntos de control. Con `false`, la ruta espera 3 s como antes |
+| `ver_cajas` | `true` | Abre las ventanas de `box_detector` con cada foto |
+| `robot_simple` | `false` | Robot sin mallas (`gazebo_simple.launch.py mundo:=escenarioLab`) para la VM de Parallels. **No aparecen la persona ni la caja de regreso** |
+
+```bash
+ros2 launch colmibot_inspect colmibot_escenarioLab.launch.py ruta:=true                     # con inspección
+ros2 launch colmibot_inspect colmibot_escenarioLab.launch.py ruta:=true inspeccion:=false   # como antes
+ros2 launch colmibot_inspect colmibot_escenarioLab.launch.py ruta:=true robot_simple:=true  # VM Parallels
+```
 
 #### Pruebas por nodo (pasos 3–5, sin `mode_manager`)
 
@@ -1766,6 +1807,10 @@ Eventos del log (`launch.log`) en orden:
 - **La regla temporal de MANUAL** usa la intención de la ruta (`linear.x > 0`); un obstáculo que aparece mientras el robot gira no pide ayuda hasta que la ruta intenta avanzar. Es intencional: el freno sigue protegiendo.
 - **Cada maniobra manual suma error a la odometría** (la ruta usa *dead reckoning*); justo lo que H4 busca corregir con ArUco.
 - `tiempo_manual_s` del registro está en segundos simulados; para la tesis se reportan también las horas reales (`hora_real`).
+- **Retroceso sin sensores:** para la foto, el robot retrocede ~0.85 m y los ToF solo miran al frente. La zona detrás de cada punto de control debe estar libre (en planta: "zona libre" de ≥ 1.3 m frente a cada estación).
+- **Inspección en MANUAL:** si `mode_manager` pasa a MANUAL a media inspección, `alinear_aruco` queda esperando (sus órdenes no pasan) y la ruta sigue después de 300 s de reloj real.
+- **El regreso depende de la odometría:** el deslizamiento de las llantas puede dejar al robot a unos cm del punto inicial; la ruta lo compensa porque sigue integrando su posición durante la inspección.
+- **Robot completo en la VM:** con render por software, las mallas pesadas del URDF completo (p. ej. `CLM_StepUp_XL4015` con 278 000 triángulos) aparecen en la cámara como picos grises que tapan las cajas. En Parallels usar `robot_simple:=true`.
 
 ### Preguntas abiertas para el equipo
 

@@ -8,6 +8,12 @@ Parameters:
   image_topic  (str)  topic to subscribe to       [/camera/image_raw]
   show_windows (bool) show OpenCV windows         [true]
   tuning       (bool) show HSV sliders to tune    [false]
+  log_all      (bool) log every image, not only   [false]
+                      when the box count changes
+
+Inspection photos from alinear_aruco (one image now and then):
+  ros2 run colmibotbasics box_detector --ros-args \
+      -p image_topic:=/inspeccion/foto -p log_all:=true
 """
 import cv2
 import rclpy
@@ -27,10 +33,12 @@ class BoxDetectorNode(Node):
         self.declare_parameter("image_topic", "/camera/image_raw")
         self.declare_parameter("show_windows", True)
         self.declare_parameter("tuning", False)
+        self.declare_parameter("log_all", False)
 
         topic = self.get_parameter("image_topic").value
         self.show_windows = self.get_parameter("show_windows").value
         self.tuning = self.get_parameter("tuning").value
+        self.log_all = self.get_parameter("log_all").value
 
         self.bridge = CvBridge()
         self.last_count = None
@@ -44,6 +52,12 @@ class BoxDetectorNode(Node):
             Image, topic, self.image_callback, qos_profile_sensor_data
         )
         self.get_logger().info(f"Waiting for camera images on {topic} ...")
+
+        # OpenCV only redraws its windows inside waitKey(). With occasional
+        # images (inspection photos) the windows would freeze between them,
+        # so keep the GUI responsive with a timer.
+        if self.show_windows:
+            self.create_timer(0.05, lambda: cv2.waitKey(1))
 
     def image_callback(self, msg):
         try:
@@ -62,8 +76,9 @@ class BoxDetectorNode(Node):
             cv2.imshow("Colmibot - Cardboard Mask", mask)
             cv2.waitKey(1)
 
-        # Log only when the number of boxes changes (avoids 10 msgs/s spam).
-        if len(detections) != self.last_count:
+        # Log only when the number of boxes changes (avoids 10 msgs/s spam),
+        # or every image with log_all (inspection photos).
+        if self.log_all or len(detections) != self.last_count:
             self.last_count = len(detections)
             summary = [(d["center"], d["score"]) for d in detections]
             self.get_logger().info(f"{len(detections)} box(es): {summary}")

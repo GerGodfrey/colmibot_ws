@@ -3,7 +3,10 @@ import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from sensor_msgs.msg import Imu, LaserScan, Image
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
 
 
 def normalizar_angulo(angulo):
@@ -52,7 +55,7 @@ class RutaEscenarioLab(Node):
         ]
 
         self.indice_wp = 0
-        self.estado = 'GIRAR'  # 'GIRAR', 'PAUSA', 'AVANZAR', 'GIRAR_A_OBJETIVO', 'TAREA', 'FIN'
+        self.estado = 'GIRAR'  # 'GIRAR', 'PAUSA', 'AVANZAR', 'GIRAR_A_OBJETIVO', 'TAREA', 'INSPECCION', 'FIN'
         self.contador_pausa = 0
         self.contador_tarea = 0
 
@@ -70,6 +73,28 @@ class RutaEscenarioLab(Node):
         # Banderas listas para futuras integraciones (camara / ToF)
         self.obstaculo_detectado = False
         self.distancia_min_tof = 4.0
+
+        # Inspeccion con ArUco en los puntos de control (Elena). Apagada por defecto:
+        # la ruta se comporta igual que antes (espera ticks_tarea quieta).
+        # Encendida: en vez de esperar, llama a alinear_aruco (~/iniciar), deja de
+        # publicar velocidades (para no pelear /cmd_vel_auto con alinear_aruco) y
+        # sigue cuando alinear_aruco publica LISTO o FALLO en ~/estado.
+        self.inspeccion_aruco = self.declare_parameter('inspeccion_aruco', False).value
+        servicio = self.declare_parameter('servicio_inspeccion', '/alinear_aruco/iniciar').value
+        topico_estado = self.declare_parameter('estado_inspeccion', '/alinear_aruco/estado').value
+        # Limite en segundos de reloj real (el timer no usa el reloj de la simulacion)
+        self.timeout_inspeccion = self.declare_parameter('timeout_inspeccion', 300.0).value
+        self.inspeccion_cli = self.create_client(Trigger, servicio)
+        self.create_subscription(String, topico_estado, self.inspeccion_callback, 10)
+        self.inspeccion_aceptada = False
+        self.contador_inspeccion = 0
+        self.ticks_tarea_actual = 0
+
+        # Estado de la ruta para otros nodos (inspector de Ger): "<ESTADO> wp=<n>".
+        # transient_local: quien se suscriba tarde recibe el ultimo valor.
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.estado_pub = self.create_publisher(String, '/ruta/estado', latched)
+        self.estado_publicado = None
 
         # Publicador y suscriptores
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
@@ -140,8 +165,58 @@ class RutaEscenarioLab(Node):
         else:
             self.estado = 'GIRAR'
 
+    # ---------- Inspeccion con ArUco ----------
+    def iniciar_inspeccion(self, ticks_tarea):
+        self.ticks_tarea_actual = ticks_tarea
+        if not self.inspeccion_cli.service_is_ready():
+            self.get_logger().warn('alinear_aruco no esta disponible: espero quieta como antes')
+            self.empezar_tarea()
+            return
+        self.estado = 'INSPECCION'
+        self.inspeccion_aceptada = False
+        self.contador_inspeccion = int(self.timeout_inspeccion / 0.05)
+        self.cmd_pub.publish(Twist())
+        self.get_logger().info('Punto de control: pidiendo inspeccion a alinear_aruco...')
+        self.inspeccion_cli.call_async(Trigger.Request()).add_done_callback(self.respuesta_inspeccion)
+
+    def respuesta_inspeccion(self, future):
+        if self.estado != 'INSPECCION':
+            return
+        res = future.result()
+        if res is not None and res.success:
+            self.inspeccion_aceptada = True
+            self.get_logger().info(f'alinear_aruco: {res.message}')
+        else:
+            motivo = res.message if res is not None else 'sin respuesta'
+            self.get_logger().warn(f'alinear_aruco no inicio ({motivo}): espero quieta como antes')
+            self.empezar_tarea()
+
+    def inspeccion_callback(self, msg):
+        if self.estado == 'INSPECCION' and self.inspeccion_aceptada and msg.data in ('LISTO', 'FALLO'):
+            self.get_logger().info(f'Inspeccion terminada ({msg.data}). Continuando ruta...')
+            self.avanzar_siguiente_waypoint()
+
+    def empezar_tarea(self):
+        self.estado = 'TAREA'
+        self.contador_tarea = self.ticks_tarea_actual
+
+    def publicar_estado(self):
+        texto = f'{self.estado} wp={self.indice_wp + 1}'
+        if texto != self.estado_publicado:
+            self.estado_publicado = texto
+            self.estado_pub.publish(String(data=texto))
+
     def ciclo_control(self):
+        self.publicar_estado()
         if not (self.odom_recibida and self.imu_recibida) or self.estado == 'FIN':
+            return
+
+        if self.estado == 'INSPECCION':
+            # alinear_aruco maneja el robot: no publicar nada aqui
+            self.contador_inspeccion -= 1
+            if self.contador_inspeccion <= 0:
+                self.get_logger().warn('La inspeccion tardo demasiado. Continuando ruta...')
+                self.avanzar_siguiente_waypoint()
             return
 
         cmd = Twist()
@@ -204,6 +279,9 @@ class RutaEscenarioLab(Node):
                     vel_angular = 0.20 if vel_angular > 0 else -0.20
                 cmd.angular.z = vel_angular
             else:
+                if ticks_tarea > 0 and self.inspeccion_aruco:
+                    self.iniciar_inspeccion(ticks_tarea)
+                    return
                 if ticks_tarea > 0:
                     self.estado = 'TAREA'
                     self.contador_tarea = ticks_tarea

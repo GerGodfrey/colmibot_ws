@@ -1,4 +1,5 @@
-"""Nodo alinear_aruco: acomoda el robot de frente a un marcador ArUco (punto de inspección)."""
+"""Nodo alinear_aruco: inspección de un grupo de cajas marcado con un ArUco."""
+import json
 import math
 import os
 import time
@@ -38,11 +39,19 @@ class AlinearAruco(Node):
         self.muestras = p("muestras", 3).value                        # detecciones a promediar
         self.max_linear = p("max_linear", 0.06).value                 # m/s
         self.max_angular = p("max_angular", 0.4).value                # rad/s
+        # Cámara a 1.25 m: ve el grupo completo (1 m de ancho, 0.60 m de alto).
+        # Más cerca no alcanza la fila de arriba (la cámara está a 13.8 cm, 6° hacia abajo).
+        self.distancia_foto = p("distancia_foto", 1.25).value         # m, cámara-cajas para la foto
+        self.velocidad_traslado = p("velocidad_traslado", 0.12).value # m/s al retroceder y regresar
+        self.regresar = p("regresar", True).value                     # volver a la pose inicial
         self.auto_start = p("auto_start", True).value                 # empezar al ver un marcador
         self.foto_dir = os.path.expanduser(p("foto_dir", "~/colmibot_fotos").value)
         cmd_topic = p("cmd_vel_topic", "/cmd_vel").value
+        foto_topic = p("foto_topic", "/inspeccion/foto").value         # para box_detector u otros
 
         self.cmd_pub = self.create_publisher(Twist, cmd_topic, 10)
+        self.foto_pub = self.create_publisher(Image, foto_topic, 10)
+        self.resultado_pub = self.create_publisher(String, "/inspeccion/resultado", 10)
         self.estado_pub = self.create_publisher(String, "~/estado", 10)
         self.create_subscription(ArucoDetection, "/aruco_detections", self.on_detection, 10)
         self.create_subscription(Odometry, "/odom", self.on_odom, 10)
@@ -61,6 +70,10 @@ class AlinearAruco(Node):
         self.medir_desde = 0.0
         self.meta = None            # (x, y, yaw) en el frame de odom
         self.paso = None
+        self.al_llegar = None       # qué hacer al terminar un movimiento
+        self.velocidad = self.max_linear
+        self.inicio = None          # pose (x, y, yaw) donde empezó la inspección
+        self.foto_desde = 0.0
         self.aviso_reloj = False
 
         self.create_timer(0.05, self.loop)  # 20 Hz, con el reloj de Gazebo si use_sim_time
@@ -115,6 +128,7 @@ class AlinearAruco(Node):
     def empezar(self, marker_id):
         self.marker_id = marker_id
         self.intento = 0
+        self.inicio = self.odom     # para regresar aquí al final
         self.iniciar_medicion()
 
     def iniciar_medicion(self):
@@ -134,15 +148,15 @@ class AlinearAruco(Node):
                 self.empezar(visibles[0])
         elif self.estado == "MIDIENDO":
             self.medir()
-        elif self.estado == "MOVIENDO":
+        elif self.estado in ("MOVIENDO", "RETROCEDIENDO", "REGRESANDO"):
             self.mover()
+        elif self.estado == "FOTO":
+            self.esperar_foto()
 
     def medir(self):
         if len(self.muestras_buf) < self.muestras:
             if self.now_s() > self.medir_limite:
-                self.set_estado("ERROR", f"perdí el marcador {self.marker_id}; quedo en espera")
-                self.alineado_id = self.marker_id
-                self.estado = "BUSCANDO"
+                self.abortar(f"perdí el marcador {self.marker_id}")
             return
 
         n = len(self.muestras_buf)
@@ -159,18 +173,26 @@ class AlinearAruco(Node):
             return
         self.intento += 1
         if self.intento > self.max_intentos:
-            self.set_estado("ERROR", f"no logré alinearme en {self.max_intentos} intentos")
-            self.alineado_id = self.marker_id
-            self.estado = "BUSCANDO"
+            self.abortar(f"no logré alinearme en {self.max_intentos} intentos")
             return
 
-        # Pasar la meta del frame del robot al frame de odom.
+        self.ir_a(self.a_odom(plan.goal_f, plan.goal_l, plan.goal_yaw),
+                  "MOVIENDO", self.max_linear, self.iniciar_medicion)
+
+    def a_odom(self, f, l, dyaw):
+        """Pose relativa al robot (adelante, izquierda, giro) -> pose en el frame de odom."""
         x0, y0, yaw0 = self.odom
-        gx = x0 + plan.goal_f * math.cos(yaw0) - plan.goal_l * math.sin(yaw0)
-        gy = y0 + plan.goal_f * math.sin(yaw0) + plan.goal_l * math.cos(yaw0)
-        self.meta = (gx, gy, normalize_angle(yaw0 + plan.goal_yaw))
-        self.paso = "GIRAR_HACIA_META" if plan.offset >= self.tol_position else "GIRAR_FINAL"
-        self.set_estado("MOVIENDO")
+        return (x0 + f * math.cos(yaw0) - l * math.sin(yaw0),
+                y0 + f * math.sin(yaw0) + l * math.cos(yaw0),
+                normalize_angle(yaw0 + dyaw))
+
+    def ir_a(self, meta, estado, velocidad, al_llegar):
+        """Girar hacia la meta -> avanzar (o retroceder) -> girar a la orientación final."""
+        x, y, _ = self.odom
+        lejos = math.hypot(meta[0] - x, meta[1] - y) >= 0.005
+        self.meta, self.velocidad, self.al_llegar = meta, velocidad, al_llegar
+        self.paso = "GIRAR_HACIA_META" if lejos else "GIRAR_FINAL"
+        self.set_estado(estado)
 
     def mover(self):
         x, y, yaw = self.odom
@@ -194,30 +216,78 @@ class AlinearAruco(Node):
             if abs(resto) < 0.005:
                 self.paso = "GIRAR_FINAL"
             else:
-                cmd.linear.x = self.limitar(1.0 * resto, self.max_linear, 0.02)
+                cmd.linear.x = self.limitar(1.0 * resto, self.velocidad, 0.02)
 
         elif self.paso == "GIRAR_FINAL":
             err = normalize_angle(gyaw - yaw)
             if abs(err) < math.radians(1.0):
-                self.iniciar_medicion()
+                self.stop()
+                self.al_llegar()
                 return
             cmd.angular.z = self.limitar(1.5 * err, self.max_angular, 0.08)
 
         self.cmd_pub.publish(cmd)
 
     def terminar(self, plan):
+        """Alineado con el marcador: retroceder en línea recta hasta distancia_foto."""
         self.stop()
         self.alineado_id = self.marker_id
-        detalle = (f"marcador {self.marker_id} a {plan.distance:.3f} m, "
-                   f"ángulo {math.degrees(plan.facing):+.1f}°")
-        self.tomar_foto()
-        self.set_estado("LISTO", detalle)
+        self.get_logger().info(
+            f"ALINEADO con el marcador {self.marker_id} a {plan.distance:.3f} m, "
+            f"ángulo {math.degrees(plan.facing):+.1f}°")
+        atras = self.distancia_foto - plan.distance
+        self.ir_a(self.a_odom(-atras, 0.0, 0.0), "RETROCEDIENDO",
+                  self.velocidad_traslado, self.empezar_foto)
+
+    def empezar_foto(self):
+        # Usar solo una imagen tomada 1 s después de detenerse (sin movimiento).
+        self.foto_desde = self.now_s() + 1.0
+        self.foto_limite = self.now_s() + 10.0
+        self.set_estado("FOTO", f"a {self.distancia_foto:.2f} m de las cajas")
+
+    def esperar_foto(self):
+        img = self.last_image
+        listo = img is not None and (
+            img.header.stamp.sec + img.header.stamp.nanosec * 1e-9 >= self.foto_desde)
+        if not listo and self.now_s() < self.foto_limite:
+            return
+        if listo:
+            self.tomar_foto()
+        else:
+            self.get_logger().warn("No llegó una imagen nueva para la foto")
+        if self.regresar and self.inicio is not None:
+            self.ir_a(self.inicio, "REGRESANDO", self.velocidad_traslado, self.fin)
+        else:
+            self.fin()
+
+    def fin(self):
+        self.stop()
+        self.set_estado("LISTO", f"inspección del marcador {self.marker_id} terminada")
         self.estado = "BUSCANDO"   # en espera de otro marcador o de ~/iniciar
+
+    def abortar(self, motivo):
+        """Falla la inspección: regresar a la pose inicial para que la ruta pueda seguir."""
+        self.stop()
+        self.alineado_id = self.marker_id   # con auto_start, no reintentar este marcador solo
+        self.get_logger().warn(f"ERROR {motivo}")
+        if self.regresar and self.inicio is not None:
+            self.ir_a(self.inicio, "REGRESANDO", self.velocidad_traslado, self.fin_fallo)
+        else:
+            self.fin_fallo()
+
+    def fin_fallo(self):
+        self.stop()
+        self.set_estado("FALLO", f"inspección del marcador {self.marker_id} sin foto")
+        self.estado = "BUSCANDO"
 
     def tomar_foto(self):
         if self.last_image is None:
             self.get_logger().warn("No hay imagen de la cámara para la foto")
             return
+        # Publicar la foto: box_detector (image_topic:=/inspeccion/foto) la procesa
+        # y muestra sus ventanas; cualquier otro nodo también puede suscribirse.
+        self.foto_pub.publish(self.last_image)
+
         frame = self.bridge.imgmsg_to_cv2(self.last_image, desired_encoding="bgr8")
         anotada, _, cajas = detect_boxes(frame)
         os.makedirs(self.foto_dir, exist_ok=True)
@@ -226,6 +296,9 @@ class AlinearAruco(Node):
         cv2.imwrite(base + "_cajas.png", anotada)
         resumen = [(c["center"], c["score"]) for c in cajas]
         self.get_logger().info(f"Foto: {base}.png — {len(cajas)} caja(s): {resumen}")
+        # Resultado para el panel u otros nodos (JSON en un String)
+        self.resultado_pub.publish(String(data=json.dumps({
+            "marker_id": self.marker_id, "cajas": len(cajas), "foto": base + ".png"})))
 
     # ------------------------------------------------------------------ utilidades
     @staticmethod
