@@ -4,6 +4,11 @@ Muestra:
   - Modo AUTO / MANUAL (de mode_manager), paro de emergencia y obstaculo enfrente.
   - Estado de la ruta y de la inspeccion.
   - Cajas contadas en cada punto de control (ultima foto de cada uno) y el total.
+  - Obstrucciones: objetos no contemplados que frenaron al robot en su ruta.
+    Cuenta una cuando /safety/obstacle se activa en AUTO con la ruta avanzando
+    o girando (no durante la inspeccion, donde el robot se acerca a las cajas
+    a proposito). Si se vuelve a activar menos de `obstruccion_union` s despues
+    de despejarse, es la misma obstruccion (una persona que se mueve, el umbral).
 
 Botones (servicios de mode_manager, en lugar de botones del control PS):
   - Volver a AUTO      -> /colmibot/resume_auto (doble llave: tambien exige ToF libres)
@@ -36,6 +41,7 @@ class PanelNode(Node):
         super().__init__('panel_inspeccion')
         # Puntos de control en el orden de la ruta (ID del ArUco)
         self.puntos = list(self.declare_parameter('puntos', [1, 0]).value)
+        self.obstruccion_union = float(self.declare_parameter('obstruccion_union', 2.0).value)
 
         self.modo = None
         self.modo_desde = None
@@ -46,6 +52,8 @@ class PanelNode(Node):
         self.conteos = {}           # marker_id -> (cajas, hora, foto)
         self.mensaje = ''
         self.cambio_a_manual = False
+        # Obstrucciones: dicts con inicio/fin (time.monotonic), hora, tramo, manual
+        self.obstrucciones = []
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
@@ -65,6 +73,9 @@ class PanelNode(Node):
         if msg.data != self.modo:
             if msg.data == 'MANUAL' and self.modo is not None:
                 self.cambio_a_manual = True     # la ventana avisa (sonido)
+                ultima = self.obstruccion_vigente()
+                if ultima is not None:
+                    ultima['manual'] = True     # el obstaculo lo mando a MANUAL
             self.modo = msg.data
             self.modo_desde = time.strftime('%H:%M:%S')
 
@@ -72,7 +83,36 @@ class PanelNode(Node):
         self.estop = msg.data
 
     def on_obstaculo(self, msg):
+        ahora = time.monotonic()
+        if msg.data and not self.obstaculo:          # se activo
+            ultima = self.obstruccion_vigente()
+            if ultima is not None:
+                ultima['fin'] = None                 # la misma obstruccion sigue
+            elif self.en_ruta():
+                tramo = self.ruta_estado.split('wp=')[-1] if 'wp=' in self.ruta_estado else '?'
+                self.obstrucciones.append({'inicio': ahora, 'fin': None, 'manual': False,
+                                           'hora': time.strftime('%H:%M:%S'), 'tramo': tramo})
+                self.get_logger().warn(
+                    f'Obstruccion #{len(self.obstrucciones)} en la ruta (hacia wp {tramo})')
+        elif not msg.data and self.obstaculo:        # se despejo
+            ultima = self.obstruccion_vigente()
+            if ultima is not None and ultima['fin'] is None:
+                ultima['fin'] = ahora
         self.obstaculo = msg.data
+
+    def en_ruta(self):
+        """AUTO y la ruta moviendose (no en inspeccion, tarea ni fin)."""
+        estado = self.ruta_estado.split()[0] if self.ruta_estado.split() else ''
+        return self.modo == 'AUTO' and estado in ('GIRAR', 'PAUSA', 'AVANZAR', 'GIRAR_A_OBJETIVO')
+
+    def obstruccion_vigente(self):
+        """La ultima obstruccion si sigue activa o se despejo hace poco."""
+        if not self.obstrucciones:
+            return None
+        ultima = self.obstrucciones[-1]
+        if ultima['fin'] is None or time.monotonic() - ultima['fin'] < self.obstruccion_union:
+            return ultima
+        return None
 
     def on_ruta(self, msg):
         self.ruta_estado = msg.data
@@ -125,8 +165,8 @@ class Panel:
     def __init__(self, root, node):
         self.root, self.node = root, node
         root.title('Colmibot - panel de inspección')
-        root.geometry('520x560')
-        root.minsize(420, 480)
+        root.geometry('540x780')
+        root.minsize(440, 640)
         pad = {'padx': 12, 'pady': 6}
 
         # Modo
@@ -162,7 +202,7 @@ class Panel:
         # Conteo de cajas
         tk.Label(root, text='Cajas por punto de control', font=('Helvetica', 12, 'bold'),
                  anchor='w').pack(fill='x', padx=12, pady=(10, 0))
-        self.tabla = ttk.Treeview(root, columns=('cajas', 'hora'), show='tree headings', height=5)
+        self.tabla = ttk.Treeview(root, columns=('cajas', 'hora'), show='tree headings', height=4)
         self.tabla.heading('#0', text='Punto')
         self.tabla.heading('cajas', text='Cajas')
         self.tabla.heading('hora', text='Última foto')
@@ -172,6 +212,17 @@ class Panel:
         self.tabla.pack(fill='both', expand=True, padx=12)
         self.total_lbl = tk.Label(root, text='', font=('Helvetica', 20, 'bold'))
         self.total_lbl.pack(**pad)
+
+        # Obstrucciones en la ruta
+        self.obst_titulo = tk.Label(root, text='', font=('Helvetica', 12, 'bold'), anchor='w')
+        self.obst_titulo.pack(fill='x', padx=12, pady=(4, 0))
+        self.obst_tabla = ttk.Treeview(root, columns=('hora', 'tramo', 'duracion', 'resultado'),
+                                       show='headings', height=4)
+        for col, texto, ancho in (('hora', 'Hora', 90), ('tramo', 'Hacia wp', 80),
+                                  ('duracion', 'Bloqueado', 90), ('resultado', 'Resultado', 170)):
+            self.obst_tabla.heading(col, text=texto)
+            self.obst_tabla.column(col, width=ancho, anchor='center')
+        self.obst_tabla.pack(fill='both', expand=True, padx=12, pady=(0, 10))
 
         self.refrescar()
 
@@ -212,6 +263,18 @@ class Panel:
                 self.tabla.insert('', 'end', text=f'ArUco {mid}', values=('—', 'pendiente'))
         hechos = len([m for m in n.puntos if m in n.conteos])
         self.total_lbl.config(text=f'Total: {total} cajas  ({hechos}/{len(n.puntos)} puntos)')
+
+        # Obstrucciones (la mas reciente arriba)
+        self.obst_titulo.config(text=f'Obstrucciones en la ruta: {len(n.obstrucciones)}')
+        self.obst_tabla.delete(*self.obst_tabla.get_children())
+        ahora = time.monotonic()
+        for ev in reversed(n.obstrucciones):
+            dur = (ev['fin'] if ev['fin'] is not None else ahora) - ev['inicio']
+            if ev['fin'] is None:
+                resultado = 'MANUAL, sigue bloqueado' if ev['manual'] else 'bloqueado'
+            else:
+                resultado = 'resuelto en MANUAL' if ev['manual'] else 'se despejó solo'
+            self.obst_tabla.insert('', 'end', values=(ev['hora'], ev['tramo'], f'{dur:.0f} s', resultado))
 
         self.root.after(100, self.refrescar)
 
