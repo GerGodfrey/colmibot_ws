@@ -17,7 +17,7 @@ Guía para levantar el sistema completo del Colmibot en simulación (escenario `
   sudo apt update
   sudo apt install -y ros-jazzy-ros-gz ros-jazzy-joy ros-jazzy-teleop-twist-keyboard \
                       ros-jazzy-robot-state-publisher ros-jazzy-cv-bridge \
-                      ros-jazzy-rqt-image-view ros-jazzy-aruco-opencv
+                      ros-jazzy-rqt-image-view ros-jazzy-aruco-opencv python3-tk
   ```
 
 ### 2. Descargar y compilar
@@ -75,48 +75,61 @@ ros2 launch colmibot_inspect colmibot_escenarioLab.launch.py ruta:=true
 | Solo manejar a mano (sin ruta) | `ros2 launch colmibot_inspect colmibot_escenarioLab.launch.py` |
 | Pasillo despejado | agregar `obstaculos:=false` |
 | Persona que cruza (timers) en lugar de persona fija | agregar `persona_fija:=false` |
+| VM sin GPU (Parallels): robot sin mallas, mismos obstáculos | agregar `robot_simple:=true` |
+| Sin inspección (en cada punto de control espera 3 s, como antes) | agregar `inspeccion:=false` |
+| Sin panel de operador / sin ventanas de `box_detector` | agregar `panel:=false` / `ver_cajas:=false` |
 
-Qué esperar: el robot sale del almacén, avanza por el pasillo, **frena ante la persona** y pasa a **MANUAL**. Los puntos de control (girar hacia las cajas y esperar 3 s) los hace solo.
+Qué esperar: se abren Gazebo, el **panel de operador** y una ventana de `box_detector`. El robot sale del almacén y avanza por el pasillo. En cada punto de control se alinea al ArUco, retrocede a 1.25 m, toma la foto y regresa; la cuenta de cajas aparece en el panel. Ante la persona **frena**, pasa a **MANUAL** y el panel suena y registra una **obstrucción**.
 
 ### 4. Operar el robot
 
-**Terminal 2**, ver el modo en vivo (`AUTO` / `MANUAL`):
+**Panel de operador** (se abre con el launch; `panel:=false` lo quita):
 
-```bash
-ros2 topic echo /mode --qos-durability transient_local --qos-reliability reliable
-```
+- **Modo:** AUTO en verde, MANUAL en naranja con la hora a la que entró; suena al pasar a MANUAL.
+- **Alertas:** paro de emergencia y obstáculo enfrente.
+- **Botones:** **Volver a AUTO** (solo si los ToF ven el camino libre; si no, el panel dice qué sensor), **Pasar a MANUAL** y **PARO / Liberar paro**.
+- **Estado:** de la ruta (p. ej. `AVANZAR wp=3`) y de la inspección.
+- **Cajas por punto de control:** número de cajas de la última foto de cada ArUco y el total.
+- **Obstrucciones en la ruta:** objetos no contemplados que frenaron al robot en AUTO mientras avanzaba o giraba (no cuentan los de la inspección ni los de MANUAL). Cada una muestra la hora, el waypoint al que iba, cuánto estuvo bloqueado y si se despejó sola o hubo que pasar a MANUAL.
 
-**Terminal 3**, manejar con el teclado cuando esté en MANUAL (mantener la tecla: `i` adelante, `,` atrás, `j`/`l` girar, `k` alto):
+**Control de PlayStation** (solo en MANUAL): mantener **X** y mover el stick derecho. Sin X el robot no se mueve.
+
+**Terminal 2** (opcional), manejar con el teclado cuando esté en MANUAL (mantener la tecla: `i` adelante, `,` atrás, `j`/`l` girar, `k` alto):
 
 ```bash
 ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -p speed:=0.1 -p turn:=0.5 -r cmd_vel:=/cmd_vel_teleop
 ```
 
-Con un control de PlayStation conectado, el launch ya lo escucha (solo funciona en MANUAL).
-
-**Terminal 4**, comandos del operador:
+**Terminal 3**, comandos del operador:
 
 | Para… | Comando |
 |---|---|
 | Quitar la persona del pasillo | `ros2 run ros_gz_sim remove --ros-args -p world_name:=escenarioLab -p entity_name:=persona_fija` |
 | Quitar la caja roja | `ros2 run ros_gz_sim remove --ros-args -p world_name:=escenarioLab -p entity_name:=obstaculo_regreso` |
+| Ver las fotos de inspección | `ls ~/colmibot_fotos` |
+| Ver el modo sin el panel | `ros2 topic echo /mode --qos-durability transient_local --qos-reliability reliable` |
 | Volver a AUTO (solo si los sensores ven el camino libre) | `ros2 service call /colmibot/resume_auto std_srvs/srv/Trigger` |
 | Pasar a MANUAL | `ros2 service call /colmibot/request_manual std_srvs/srv/Trigger` |
 | Paro de emergencia / liberarlo (queda en MANUAL) | `ros2 service call /colmibot/estop std_srvs/srv/SetBool "{data: true}"` / `"{data: false}"` |
 | Ver el registro de cambios de modo | `tail ~/colmibot_logs/modos.csv` |
 
-Recorrido típico: frena ante la persona → la quitas → `resume_auto` → hace el punto de control 2 → frena ante la caja → la quitas (o la rodeas con el teclado) → `resume_auto` → termina la ruta.
+Los servicios de la tabla hacen lo mismo que los botones del panel.
+
+Recorrido típico: frena ante la persona (obstrucción #1) → la quitas → **Volver a AUTO** → inspecciona el punto de control 2 → frena ante la caja (obstrucción #2) → la quitas o la rodeas con el control → **Volver a AUTO** → termina la ruta.
 
 ### 5. Si algo falla
 
 | Síntoma | Causa probable | Solución |
 |---|---|---|
-| El robot no se mueve | Falta `ruta:=true`, o está en MANUAL | Revisar la terminal 2; si dice `MANUAL`, `resume_auto` |
+| El robot no se mueve | Falta `ruta:=true`, o está en MANUAL | Revisar el panel; si dice `MANUAL`, **Volver a AUTO** |
 | `resume_auto` responde `success=False` | Un ToF ve algo cerca | Alejar el robot con el teclado y repetir (el mensaje dice qué sensor) |
 | `Package ... not found` / `No executable found` | Falta compilar o el `source` en esa terminal | `colcon build --symlink-install` y `source install/setup.bash` |
 | Gazebo raro, "Moved backwards in time" o nodos congelados | Quedó una simulación anterior | `Ctrl+C` en la terminal 1, `pgrep -af "gz sim"` vacío y relanzar |
 | Un objeto no se ve en Gazebo pero el robot frena | Con render por software, los modelos que aparecen después pueden no dibujarse | Revisar el *Entity Tree* de Gazebo: el objeto existe |
-| `ros2 topic echo /mode` no imprime nada | Faltan las opciones de QoS | Usar el comando exacto de la terminal 2 |
+| `ros2 topic echo /mode` no imprime nada | Faltan las opciones de QoS | Usar el comando exacto de la terminal 3 |
+| El panel dice `SIN DATOS` | `mode_manager` no arrancó | Revisar el log de la terminal 1 |
+| El panel no abre (`No module named tkinter`) | Falta Tk | `sudo apt install python3-tk` |
+| El control PS no mueve el robot | No está en MANUAL, no se mantiene X, o el control no está conectado | `ros2 topic echo /joy`: al presionar X debe cambiar `buttons[0]` |
 | Error de sintaxis al lanzar | Archivo editado con un error | `python3 -m py_compile <archivo.py> && echo OK` antes de lanzar |
 
 ### Mapa del README
@@ -1548,12 +1561,13 @@ Se coloca entre `/cmd_vel_mux` y `/cmd_vel` y es el **único** publicador de `/c
 | Nodo | Paquete | Capa | Entra | Sale | Qué hace | Parámetros clave |
 |---|---|---|---|---|---|---|
 | `tof_to_range` | `colmibot_inspect` | Componentes | `/tof/{center,left,right}/scan` | `/tof/{center,left,right}/range` | Un `Range` por ToF con el mínimo de los 9 rayos válidos (REP 117: `-inf` demasiado cerca, `+inf` nada) | `sensors` |
-| `joy_node` + `play_station_turtle_controller` | `joy`, `colmibotbasics` | Componentes | Control PS (`/joy`) | `/cmd_vel_teleop` | Control manual (manda hasta 2.0 m/s; `mode_manager` lo recorta a 0.2) | remapeo en el launch |
+| `joy_node` + `colmibot_controller` | `joy`, `colmibotbasics` | Componentes | Control PS (`/joy`) | `/cmd_vel_teleop` (remapeo) | Control manual: publica solo mientras se mantiene X; al soltarlo manda un cero (máx. 0.15 m/s, 0.8 rad/s) | remapeo en el launch |
 | `teleop_twist_keyboard` | externo | Componentes | Teclado | `/cmd_vel_teleop` | Control manual sin joystick (terminal aparte) | `speed:=0.1`, `turn:=0.5` |
 | `aruco_opencv` | externo | Componentes | `/camera/image_raw` | `/aruco_detections` | Detecta los ArUco (configurado por Elena en `aruco_tracker.yaml`) | `marker_dict 4X4_50`, `marker_size 0.10` |
 | `ruta_escenarioLab` | `colmibotbasics` | Orquestadores | `/imu`, `/odom`, `/alinear_aruco/estado` | `/cmd_vel_auto` (remapeo), `/ruta/estado` | Waypoints con puntos de control (GIRAR → AVANZAR → GIRAR_A_OBJETIVO → INSPECCION o TAREA) | `ruta:=true`, `inspeccion_aruco` |
-| `alinear_aruco` | `colmibotbasics` | Orquestadores | `/aruco_detections`, `/odom`, `/camera/image_raw` | `/cmd_vel_auto`, `/inspeccion/foto`, `~/estado`, fotos en disco | Inspección del punto de control: alinear → retroceder → foto → regresar | `target_distance 0.40`, `distancia_foto 1.25`, `auto_start false` |
-| `box_detector` | `colmibotbasics` | Componentes | `/inspeccion/foto` | ventanas, log | Cuenta cajas en cada foto de inspección | `image_topic`, `log_all` |(GIRAR → AVANZAR → GIRAR_A_OBJETIVO → TAREA) | `ruta:=true` en el launch |
+| `alinear_aruco` | `colmibotbasics` | Orquestadores | `/aruco_detections`, `/odom`, `/camera/image_raw` | `/cmd_vel_auto`, `/inspeccion/foto`, `/inspeccion/resultado` (JSON: `marker_id`, `cajas`, `foto`), `~/estado`, fotos en disco | Inspección del punto de control: alinear → retroceder → foto → regresar | `target_distance 0.40`, `distancia_foto 1.25`, `auto_start false` |
+| `box_detector` | `colmibotbasics` | Componentes | `/inspeccion/foto` | ventanas, log | Cuenta cajas en cada foto de inspección | `image_topic`, `log_all` |
+| `panel_inspeccion` | `colmibotbasics` | Operador | `/mode`, `/estop_active`, `/ruta/estado`, `/safety/obstacle`, `/alinear_aruco/estado`, `/inspeccion/resultado` | servicios de `mode_manager` | Panel Tkinter: modo, botones AUTO/MANUAL/paro, cajas por punto de control y obstrucciones en la ruta | `puntos [1, 0]`, `obstruccion_union 2.0` |
 | `mode_manager` | `colmibot_inspect` | Orquestadores | `/cmd_vel_auto`, `/cmd_vel_teleop`, ToF, `/safety/obstacle`, `/odom` | `/cmd_vel_mux`, `/mode`, `/estop_active`, servicios, CSV | Interruptor AUTO/MANUAL, doble llave, paro de emergencia | `auto_max_linear 0.3`, `manual_max_linear 0.2`, `obstacle_hold 0.5`, `manual_on_obstacle` |
 | `safety_stop` | `colmibot_inspect` | Seguridad | `/cmd_vel_mux`, ToF | `/cmd_vel`, `/safety/obstacle` | Freno por obstáculo, único publicador de `/cmd_vel` | `stop_distance 0.28`, `lateral_stop_distance 0.20` |
 | `brake_test` | `colmibot_inspect` | Herramienta | ToF central, `/safety/obstacle`, `/odom` | `/cmd_vel_mux`, CSV | Experimento de frenado (paso 5). **Se corre sin `mode_manager`** (los dos publican en `/cmd_vel_mux`) | `speeds` |
@@ -1599,7 +1613,7 @@ Los valores `0 0 0 1` que muestra `ros2 interface show` en la orientación son l
 | 4 | Nodo `safety_stop` | ✅ (umbral por sensor desde el paso 6) |
 | 5 | Experimento de distancia de paro | ✅ parcial (0.1–0.4 m/s) |
 | 6 | `mode_manager`, launch del sistema completo y conexión de la ruta | ✅ (PR #17) |
-| 7 | Marcador ArUco en Gazebo e inspección en los puntos de control | ✅ marcadores, `aruco_opencv`, `alinear_aruco` e integración al launch completo (Elena) |
+| 7 | Marcador ArUco en Gazebo e inspección en los puntos de control | ✅ marcadores, `aruco_opencv`, `alinear_aruco` e integración al launch completo, panel de operador y control PS en MANUAL (Elena) |
 | 8 | Nodo `inspector` (foto, clasificación, decisión, alerta) | pendiente |
 
 ### Modificaciones
@@ -1619,6 +1633,14 @@ Los valores `0 0 0 1` que muestra `ros2 interface show` en la orientación son l
 - **`robot_description/worlds/persona_fija.sdf`** (nuevo): persona estática en (4.50, −0.25).
 - **`robot_description/worlds/obstaculo_regreso.sdf`**: la caja pasa de x = 2.50 a 2.40.
 - **`ruta_escenarioLab.py`**: sin cambios.
+
+**Paso 7 (Elena)**
+- **`colmibot_controller.py`** reemplaza a `play_station_turtle_controller` en el launch: mueve el robot solo mientras se mantiene X y publica en `/cmd_vel_teleop`. Se dejó solo con X y el stick porque los demás botones no llegan a ROS (ver limitaciones).
+- **`panel_inspeccion.py`** (nuevo): panel de operador (Tkinter). Sus botones llaman a los servicios de `mode_manager` en lugar de usar botones del control. Cuenta las cajas por punto de control y las obstrucciones no contempladas en la ruta: una obstrucción es que `/safety/obstacle` se active en AUTO con la ruta en `GIRAR`, `PAUSA`, `AVANZAR` o `GIRAR_A_OBJETIVO`; si se reactiva menos de 2 s después de despejarse, es la misma.
+- **`alinear_aruco.py`**: publica `/inspeccion/resultado` después de cada foto.
+- **`ruta_escenarioLab.py`**: estado `INSPECCION` (llama a `/alinear_aruco/iniciar` y espera `LISTO` o `FALLO`) y publica `/ruta/estado`.
+- **Launch:** argumentos `inspeccion`, `ver_cajas`, `panel` y `robot_simple`. Con `robot_simple` se crean los mismos obstáculos que con el robot completo, con *timers*.
+- **`package.xml`:** `python3-tk` (`colmibotbasics`) y `aruco_opencv` (`colmibot_inspect`).
 
 ### Comandos para ejecución
 
@@ -1664,7 +1686,8 @@ Argumentos nuevos de `colmibot_escenarioLab.launch.py`:
 |---|---|---|
 | `inspeccion` | `true` | Lanza `aruco_opencv`, `alinear_aruco` y `box_detector`; la ruta les cede el control en los puntos de control. Con `false`, la ruta espera 3 s como antes |
 | `ver_cajas` | `true` | Abre las ventanas de `box_detector` con cada foto |
-| `robot_simple` | `false` | Robot sin mallas (`gazebo_simple.launch.py mundo:=escenarioLab`) para la VM de Parallels. **No aparecen la persona ni la caja de regreso** |
+| `robot_simple` | `false` | Robot sin mallas (`gazebo_simple.launch.py mundo:=escenarioLab`) para la VM de Parallels, con la persona y la caja de regreso igual que el robot completo |
+| `panel` | `true` | Abre el panel de operador |
 
 ```bash
 ros2 launch colmibot_inspect colmibot_escenarioLab.launch.py ruta:=true                     # con inspección
@@ -1787,6 +1810,9 @@ Eventos del log (`launch.log`) en orden:
 - **El robot pasaba a MANUAL a media maniobra en el punto de control 2**: la regla "obstáculo > 0.5 s → MANUAL" no distinguía entre *querer avanzar y no poder* y *girar con algo cerca*. Solución: exigir además que la ruta pida avanzar. Ver también la limitación de objetos cerca de un punto de control.
 - **Archivos dañados al copiar y pegar** (el código de `mode_manager` dentro del launch, `***` en la línea 2, XML duplicado en `persona_fija.sdf`, `Error parsing XML ... Line number=63`): pegar bloques largos en la terminal o entre pestañas de VS Code falla fácil. Soluciones: descargar archivos completos en lugar de pegar, editar por número de línea solo cambios pequeños y validar antes de lanzar con `python3 -m py_compile ... && echo OK` (y `python3 -c "import xml.dom.minidom as m; m.parse('archivo.sdf')"` para XML). Con Gazebo tardando minutos en abrir, encontrar el error antes ahorra mucho tiempo.
 
+**Paso 7**
+- **Cuadrado y Círculo del control PS no hacían nada**: `ros2 topic echo /joy` solo mostraba cambios en X y en el stick. Solución: el control quedó solo con X + stick, y "Volver a AUTO", "Pasar a MANUAL" y "Paro" se movieron al panel de operador.
+
 #### Limitaciones
 
 - **Objetos cerca de un punto de control.** Si un objeto queda muy cerca de un punto de control (a menos de ~40 cm antes de donde el robot debe detenerse a inspeccionar), el sistema de seguridad detiene al robot unos centímetros antes de llegar. El robot no corre riesgo de chocar, pero puede saltarse la inspección y pedir ayuda al operador, y que ocurra o no varía entre corridas. Por eso, el pasillo frente a cada punto de control (postes con ArUco) debe mantenerse despejado; en planta esto se traduce en una regla operativa de "zona libre" frente a cada estación de inspección.
@@ -1811,6 +1837,8 @@ Eventos del log (`launch.log`) en orden:
 - **Inspección en MANUAL:** si `mode_manager` pasa a MANUAL a media inspección, `alinear_aruco` queda esperando (sus órdenes no pasan) y la ruta sigue después de 300 s de reloj real.
 - **El regreso depende de la odometría:** el deslizamiento de las llantas puede dejar al robot a unos cm del punto inicial; la ruta lo compensa porque sigue integrando su posición durante la inspección.
 - **Robot completo en la VM:** con render por software, las mallas pesadas del URDF completo (p. ej. `CLM_StepUp_XL4015` con 278 000 triángulos) aparecen en la cámara como picos grises que tapan las cajas. En Parallels usar `robot_simple:=true`.
+- **Solo X y el stick del control PS llegan a ROS.** Se intentó usar Cuadrado (volver a AUTO) y Círculo (pasar a MANUAL), pero en `ros2 topic echo /joy` solo cambiaban `buttons[0]` (X) y los ejes del stick; los demás botones no se reflejaban. Por eso `colmibot_controller` se dejó solo con X + stick (mover mientras se mantiene X) y las acciones de modo se pasaron a botones del **panel de operador** (`panel_inspeccion`), que llaman a los servicios de `mode_manager`. Pendiente: probar el control con otro cable/conexión o fuera de la VM para saber si es el control o el mapeo del driver.
+- **Obstrucciones en el panel:** el panel no sabe qué ToF detectó el objeto (`/safety/obstacle` es solo un `Bool`), y los conteos de cajas y obstrucciones se pierden al cerrarlo (todavía no se guardan en un CSV).
 
 ### Preguntas abiertas para el equipo
 
