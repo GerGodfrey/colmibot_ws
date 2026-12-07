@@ -1,9 +1,12 @@
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import AppendEnvironmentVariable, IncludeLaunchDescription
+from launch.actions import AppendEnvironmentVariable, DeclareLaunchArgument, IncludeLaunchDescription
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+
 
 def generate_launch_description():
     pkg = get_package_share_directory("robot_description")
@@ -15,7 +18,14 @@ def generate_launch_description():
     world_path = os.path.join(pkg, "worlds", "escenario1.sdf")
     gz_launch = os.path.join(get_package_share_directory("ros_gz_sim"), "launch", "gz_sim.launch.py")
 
+    obstaculos = LaunchConfiguration("obstaculos")
+    control = LaunchConfiguration("control")
+
     return LaunchDescription([
+        DeclareLaunchArgument("obstaculos", default_value="true",
+                              description="Activa las cajas rojas dinamicas por posicion"),
+        DeclareLaunchArgument("control", default_value="true",
+                              description="Arranca joystick directo a /cmd_vel"),
         AppendEnvironmentVariable("GZ_SIM_RESOURCE_PATH", os.path.dirname(pkg)),
         AppendEnvironmentVariable("GZ_SIM_RESOURCE_PATH", os.path.join(pkg, "models")),
         IncludeLaunchDescription(
@@ -35,7 +45,12 @@ def generate_launch_description():
              ]),
         Node(package="ros_gz_bridge", executable="parameter_bridge", output="screen",
              parameters=[{"config_file": bridge_config, "use_sim_time": True}]),
-        Node(package="joy", executable="joy_node", output="screen"),
+        Node(package="robot_description", executable="obstaculos_escenario1.py", output="screen",
+             parameters=[{"use_sim_time": True}],
+             condition=IfCondition(obstaculos)),
+        Node(package="joy", executable="joy_node", output="screen",
+             condition=IfCondition(control)),
         Node(package="colmibotbasics", executable="play_station_turtle_controller", output="screen",
-             remappings=[("/turtle1/cmd_vel", "/cmd_vel")]),
+             remappings=[("/turtle1/cmd_vel", "/cmd_vel")],
+             condition=IfCondition(control)),
     ])
