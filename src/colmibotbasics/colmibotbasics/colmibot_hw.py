@@ -25,6 +25,7 @@ import math
 
 import rclpy
 from geometry_msgs.msg import TransformStamped, Twist
+from rcl_interfaces.msg import ParameterDescriptor
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from sensor_msgs.msg import Imu, Range
@@ -46,19 +47,22 @@ class ColmibotHW(Node):
     def __init__(self):
         super().__init__('colmibot_hw')
         p = self.declare_parameter
+        # Numeros: aceptar 4480 o 4480.0 (ROS distingue INTEGER de DOUBLE)
+        num = lambda nombre, valor: float(self.declare_parameter(
+            nombre, valor, ParameterDescriptor(dynamic_typing=True)).value)
         self.puerto = p('puerto', '/dev/ttyUSB0').value
         self.baud = p('baud', 115200).value
         # Mismos valores que el firmware (WHEEL_RADIUS, WHEEL_SEPARATION)
-        self.radio = p('radio_llanta', 0.03).value
-        self.separacion = p('separacion_llantas', 0.174).value
+        self.radio = num('radio_llanta', 0.03)
+        self.separacion = num('separacion_llantas', 0.174)
         # Pulsos por vuelta de la LLANTA (cuadratura x4). Medir con
         # colmibot_prueba_conexiones: 10 vueltas a mano / 10.
-        self.ticks_por_vuelta = float(p('ticks_por_vuelta', 0.0).value)
+        self.ticks_por_vuelta = num('ticks_por_vuelta', 0.0)
         self.publicar_tf = p('publicar_tf', True).value
         self.imu_desde_odom = p('imu_desde_odom', True).value
-        self.tof_min = p('tof_min', 0.04).value          # m (VL53L1X)
-        self.tof_max = p('tof_max', 4.0).value           # m (modo Long)
-        self.tof_fov = p('tof_fov', 0.471).value         # rad (27 grados)
+        self.tof_min = num('tof_min', 0.04)          # m (VL53L1X)
+        self.tof_max = num('tof_max', 4.0)           # m (modo Long)
+        self.tof_fov = num('tof_fov', 0.471)         # rad (27 grados)
 
         if serial is None:
             raise RuntimeError('Falta pyserial: sudo apt install python3-serial')
