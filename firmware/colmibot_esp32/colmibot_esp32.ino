@@ -69,8 +69,8 @@ const float WHEEL_RADIUS     = 0.03;    // m (llanta de 60 mm)
 const float MAX_VEL          = 0.5;     // m/s con PWM 255 (165 RPM * 0.03 m)
 
 // Signos: si una llanta gira al reves o su cuenta baja al avanzar, cambiar a -1
-const int MOT_L_SIGN = 1;
-const int MOT_R_SIGN = 1;
+const int MOT_L_SIGN = -1;
+const int MOT_R_SIGN = -1;
 const int ENC_L_SIGN = -1;
 const int ENC_R_SIGN = 1;
 
@@ -88,6 +88,11 @@ const float KI = 600.0;                 // PWM por (m/s * s) de error
 const unsigned long WATCHDOG_MS  = 500;
 const unsigned long TELEMETRY_MS = 20;  // 50 Hz
 const unsigned long TOF_STALE_MS = 300; // sin lectura nueva -> -9
+// Senal minima del VL53L0X (MCPS; fabrica 0.25). Los sensores van a 5-6 cm del
+// piso y el borde de su cono toca el suelo a ~0.2 m: ese eco llega de lado y es
+// debil, un obstaculo de frente regresa mucha mas luz. Subirlo descarta el piso;
+// si los obstaculos oscuros dejan de detectarse, bajarlo (0.25 a 1.0).
+const float TOF_SENAL_MIN = 0.5;
 
 // ------------- Estado ----------------
 volatile long pulsos_izq = 0;
@@ -225,6 +230,7 @@ bool iniciarL0X(int i) {
   tof0[i].setTimeout(100);
   if (!tof0[i].init()) return false;
   tof0[i].setAddress(TOF_DIR[i]);
+  tof0[i].setSignalRateLimit(TOF_SENAL_MIN);
   tof0[i].setMeasurementTimingBudget(33000);
   tof0[i].startContinuous(50);      // una medicion cada 50 ms (20 Hz)
   return true;
@@ -279,9 +285,13 @@ void iniciarToF() {
 // Una lectura nueva de un VL53L0X (o -100 si todavia no hay)
 int lecturaL0X(int i) {
   if ((tof0[i].readReg(VL53L0X::RESULT_INTERRUPT_STATUS) & 0x07) == 0) return -100;
+  // Estado de la medicion (bits 6..3 de RESULT_RANGE_STATUS). 11 = medicion
+  // completa; cualquier otro (sin objetivo, senal debil) trae una distancia
+  // basura, a veces de pocos mm, que frenaba al robot sin nada enfrente.
+  uint8_t estado = (tof0[i].readReg(VL53L0X::RESULT_RANGE_STATUS) >> 3) & 0x0F;
   uint16_t mm = tof0[i].readRangeContinuousMillimeters();   // ya lista: no bloquea
   if (tof0[i].timeoutOccurred() || mm == 65535) return -2;
-  if (mm >= 8190) return -1;          // fuera de rango: nada a la vista
+  if (estado != 11 || mm >= 8190) return -1;   // nada a la vista
   return mm;
 }
 
@@ -317,9 +327,9 @@ void leerToF() {
         sin_eco[i]++;
         mm = -2;
       }
-    } else if (mm != -100) {
-      sin_eco[i] = 0;
-    }
+    } else if (mm >= 0 || mm == -3) {   // solo un eco real reinicia la cuenta
+      sin_eco[i] = 0;                   // (antes un -2 la reiniciaba y el sensor
+    }                                   //  se quedaba en -2 -> "sin datos")
     if (mm != -100) {
       tof_mm[i] = mm;
       tof_t[i] = ahora;
