@@ -88,11 +88,6 @@ const float KI = 600.0;                 // PWM por (m/s * s) de error
 const unsigned long WATCHDOG_MS  = 500;
 const unsigned long TELEMETRY_MS = 20;  // 50 Hz
 const unsigned long TOF_STALE_MS = 300; // sin lectura nueva -> -9
-// Senal minima del VL53L0X (MCPS; fabrica 0.25). Los sensores van a 5-6 cm del
-// piso y el borde de su cono toca el suelo a ~0.2 m: ese eco llega de lado y es
-// debil, un obstaculo de frente regresa mucha mas luz. Subirlo descarta el piso;
-// si los obstaculos oscuros dejan de detectarse, bajarlo (0.25 a 1.0).
-const float TOF_SENAL_MIN = 0.5;
 
 // ------------- Estado ----------------
 volatile long pulsos_izq = 0;
@@ -230,7 +225,6 @@ bool iniciarL0X(int i) {
   tof0[i].setTimeout(100);
   if (!tof0[i].init()) return false;
   tof0[i].setAddress(TOF_DIR[i]);
-  tof0[i].setSignalRateLimit(TOF_SENAL_MIN);
   tof0[i].setMeasurementTimingBudget(33000);
   tof0[i].startContinuous(50);      // una medicion cada 50 ms (20 Hz)
   return true;

@@ -3,8 +3,7 @@
 Mismas capas que colmibot_escenarioLab.launch.py, pero la capa de Ambiente
 (Gazebo + ros_gz_bridge + tof_to_range) se reemplaza por:
   - colmibot_hw: puente serial con el ESP32 (firmware/colmibot_esp32):
-    /cmd_vel -> motores; encoders -> /odom; ToF -> /tof/*/range;
-    /imu provisional calculada con la odometria (la BMI270 aun no esta conectada)
+    /cmd_vel -> motores; encoders -> /odom; ToF -> /tof/*/range; IMU -> /imu
   - v4l2_camera: Logitech C920 -> /camera/image_raw (+ camera_info)
   - robot_state_publisher: frames del robot (camara, ToF) desde el URDF
 Todos los nodos usan el reloj real (use_sim_time: false).
@@ -39,14 +38,9 @@ def generate_launch_description():
     aruco_config = os.path.join(pkg_desc, 'config', 'aruco_tracker.yaml')
 
     real = {'use_sim_time': False}
-    # Distancias del freno por obstaculo. En el robot real los ToF van a 5-6 cm del
-    # piso y lo ven a ~0.2-0.27 m, asi que son menores que en Gazebo (0.28 / 0.20).
-    # mode_manager usa las mismas para la "doble llave" de Volver a AUTO.
-    frena = LaunchConfiguration('frena_frente')
-    libera = LaunchConfiguration('libera_frente')
-    frena_lat = LaunchConfiguration('frena_lados')
-    libera_lat = LaunchConfiguration('libera_lados')
-    num = lambda c: PythonExpression(['float(', c, ')'])
+    # El ToF derecho del robot real esta danado: safety_stop y mode_manager solo
+    # usan el central y el izquierdo (sin el, el robot no frena por la derecha).
+    tofs = {'sensors': ['center', 'left'], 'lateral_sensors': ['left']}
     inspeccion = LaunchConfiguration('inspeccion')
     ver_cajas = IfCondition(PythonExpression([
         "'", inspeccion, "' == 'true' and '", LaunchConfiguration('ver_cajas'), "' == 'true'"]))
@@ -66,14 +60,6 @@ def generate_launch_description():
                               description='Dispositivo de la C920 (v4l2-ctl --list-devices)'),
         DeclareLaunchArgument('calibracion_camara', default_value='',
                               description='camera_info_url, p. ej. file:///home/<usuario>/c920.yaml'),
-        DeclareLaunchArgument('frena_frente', default_value='0.15',
-                              description='m: el ToF central frena por debajo'),
-        DeclareLaunchArgument('libera_frente', default_value='0.18',
-                              description='m: libera el avance (y permite Volver a AUTO)'),
-        DeclareLaunchArgument('frena_lados', default_value='0.10',
-                              description='m: los ToF laterales frenan por debajo'),
-        DeclareLaunchArgument('libera_lados', default_value='0.12',
-                              description='m: liberan por encima'),
         DeclareLaunchArgument('panel', default_value='false',
                               description='Panel de operador (solo si la Pi tiene pantalla)'),
         DeclareLaunchArgument('ver_cajas', default_value='false',
@@ -111,9 +97,7 @@ def generate_launch_description():
 
         # 3. Orquestadores
         Node(package='colmibot_inspect', executable='mode_manager',
-             output='screen', parameters=[real, {
-                 'resume_distance': num(libera),
-                 'lateral_resume_distance': num(libera_lat)}]),
+             output='screen', parameters=[real, tofs]),
         Node(package='colmibotbasics', executable='ruta_escenarioLab', output='screen',
              parameters=[real, {'inspeccion_aruco': inspeccion}],
              remappings=[('/cmd_vel', '/cmd_vel_auto')],
@@ -128,9 +112,5 @@ def generate_launch_description():
 
         # 4. Seguridad (unico publicador de /cmd_vel -> colmibot_hw -> ESP32)
         Node(package='colmibot_inspect', executable='safety_stop',
-             output='screen', parameters=[real, {
-                 'stop_distance': num(frena),
-                 'resume_distance': num(libera),
-                 'lateral_stop_distance': num(frena_lat),
-                 'lateral_resume_distance': num(libera_lat)}]),
+             output='screen', parameters=[real, tofs]),
     ])
