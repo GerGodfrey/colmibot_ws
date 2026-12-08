@@ -32,6 +32,7 @@ setup(
         'ruta_escenarioLab = colmibotbasics.ruta_escenarioLab:main',
         'alinear_aruco = colmibotbasics.alinear_aruco:main',
         'panel_inspeccion = colmibotbasics.panel_inspeccion:main',
+        'colmibot_hw = colmibotbasics.colmibot_hw:main',
     ],
 },
 )
