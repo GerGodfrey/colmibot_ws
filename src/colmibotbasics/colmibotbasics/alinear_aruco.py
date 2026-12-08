@@ -45,6 +45,7 @@ class AlinearAruco(Node):
         self.velocidad_traslado = p("velocidad_traslado", 0.12).value # m/s al retroceder y regresar
         self.regresar = p("regresar", True).value                     # volver a la pose inicial
         self.auto_start = p("auto_start", True).value                 # empezar al ver un marcador
+        self.foto_en_fallo = p("foto_en_fallo", False).value          # tomar foto aunque agote intentos
         self.foto_dir = os.path.expanduser(p("foto_dir", "~/colmibot_fotos").value)
         cmd_topic = p("cmd_vel_topic", "/cmd_vel").value
         foto_topic = p("foto_topic", "/inspeccion/foto").value         # para box_detector u otros
@@ -266,14 +267,22 @@ class AlinearAruco(Node):
         self.estado = "BUSCANDO"   # en espera de otro marcador o de ~/iniciar
 
     def abortar(self, motivo):
-        """Falla la inspección: regresar a la pose inicial para que la ruta pueda seguir."""
-        self.stop()
-        self.alineado_id = self.marker_id   # con auto_start, no reintentar este marcador solo
-        self.get_logger().warn(f"ERROR {motivo}")
-        if self.regresar and self.inicio is not None:
-            self.ir_a(self.inicio, "REGRESANDO", self.velocidad_traslado, self.fin_fallo)
-        else:
-            self.fin_fallo()
+     """Falla la inspección: toma foto de respaldo si está habilitada o regresa."""
+     self.stop()
+     self.alineado_id = self.marker_id   # con auto_start, no reintentar este marcador solo
+     self.get_logger().warn(f"ERROR {motivo}")
+     if self.foto_en_fallo and self.marker_id in self.ultimo_visto:
+         _, m = self.ultimo_visto[self.marker_id]
+         dist_actual = math.hypot(m.pose.position.x, m.pose.position.z)
+         atras = max(0.0, self.distancia_foto - dist_actual)
+         self.get_logger().info("Tomando foto de respaldo desde la posición actual...")
+         self.ir_a(self.a_odom(-atras, 0.0, 0.0), "RETROCEDIENDO",
+                   self.velocidad_traslado, self.empezar_foto)
+         return
+     if self.regresar and self.inicio is not None:
+         self.ir_a(self.inicio, "REGRESANDO", self.velocidad_traslado, self.fin_fallo)
+     else:
+         self.fin_fallo()
 
     def fin_fallo(self):
         self.stop()

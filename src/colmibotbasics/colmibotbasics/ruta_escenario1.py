@@ -1,9 +1,16 @@
 import math
-import rclpy
-from rclpy.node import Node
+import os
+import time
+import cv2
+from cv_bridge import CvBridge
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
-from sensor_msgs.msg import Imu, LaserScan, Image
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from sensor_msgs.msg import Image, Imu, LaserScan
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
 
 
 def normalizar_angulo(angulo):
@@ -29,24 +36,30 @@ class RutaEscenario1(Node):
         self.spawn_y = 4.5
         self.spawn_yaw = -1.5708
 
-        # Waypoints centrados en los pasillos reales del almacen
+        # Formato: (wp_x, wp_y, objetivo_xy, ticks_tarea, usar_aruco)
         self.waypoints = [
-            (6.5,   3.05),   # 1. Salir del almacen al centro del pasillo superior
-            (-6.0,  3.05),   # 2. Recorrer pasillo superior hacia la izquierda
-            (-6.0, -3.05),   # 3. Bajar por pasillo izquierdo
-            (-3.0, -3.05),   # 4. Avanzar al pasillo entre Isla 1 e Isla 2
-            (-3.0,  3.05),   # 5. Subir entre Isla 1 e Isla 2
-            (-0.10, 3.05),   # 6. Cruzar al pasillo entre Isla 2 y Empaquetamiento
-            (-0.10, -3.05),  # 7. Bajar hasta el centro del pasillo inferior
-            (-3.0, -3.05),   # 8. Regresar brevemente a la izquierda
-            (7.2,  -3.05),   # 9. Girar 180° sobre su eje y salir hacia la derecha
+            (6.5,    3.05, None, 0, False),                 # 1. Salir al pasillo superior
+            (0.55,   3.05, (0.55, 4.35), 60, True),         # 2. Punto amarillo 1 (ArUco 0 - grupo_sup_4)
+            (-6.0,   3.05, None, 0, False),                 # 3. Recorrer pasillo superior (caja roja 1)
+            (-6.0,  -3.05, None, 0, False),                 # 4. Bajar por pasillo izquierdo
+            (-3.05, -3.05, None, 0, False),                 # 5. Entrar al pasillo central
+            (-3.05, -1.20, (-4.35, -1.20), 60, True),       # 6. Punto amarillo 2 (ArUco 1 - grupo_isla1_2)
+            (-3.05,  3.05, None, 0, False),                 # 7. Subir por pasillo central
+            (-0.10,  3.05, None, 0, False),                 # 8. Cruzar al pasillo de Empaquetamiento
+            (-0.10,  0.00, (2.00, 0.00), 60, False),        # 9. Punto verde: foto a Zona de Empaquetamiento (+X)
+            (-0.10, -3.05, None, 0, False),                 # 10. Bajar al pasillo inferior
+            (-3.0,  -3.05, None, 0, False),                 # 11. Regresar a la izquierda
+            (0.80,  -3.05, (0.80, -4.35), 60, True),        # 12. Punto amarillo 3 (ArUco 2 - grupo_inf_4, tras caja roja 2)
+            (7.2,   -3.05, None, 0, False),                 # 13. Salir hacia la derecha
         ]
 
         self.indice_wp = 0
-        self.estado = 'GIRAR'  # 'GIRAR', 'PAUSA', 'AVANZAR', 'FIN'
+        self.estado = 'GIRAR'
         self.contador_pausa = 0
+        self.contador_tarea = 0
+        self.foto_tomada_en_tarea = False
 
-        # Variables de estado de sensores
+        # Sensores y odometria
         self.odom_recibida = False
         self.imu_recibida = False
         self.imu_yaw_inicial = None
@@ -57,20 +70,36 @@ class RutaEscenario1(Node):
         self.x = self.spawn_x
         self.y = self.spawn_y
 
-        # Banderas listas para futuras integraciones (cámara / ToF)
         self.obstaculo_detectado = False
         self.distancia_min_tof = 4.0
+        self.ultima_imagen = None
+        self.bridge = CvBridge()
 
-        # Publicador y suscriptores
+        # Parametros de inspeccion con ArUco
+        self.inspeccion_aruco = self.declare_parameter('inspeccion_aruco', True).value
+        servicio = self.declare_parameter('servicio_inspeccion', '/alinear_aruco/iniciar').value
+        topico_estado = self.declare_parameter('estado_inspeccion', '/alinear_aruco/estado').value
+        self.timeout_inspeccion = self.declare_parameter('timeout_inspeccion', 300.0).value
+        self.inspeccion_cli = self.create_client(Trigger, servicio)
+        self.create_subscription(String, topico_estado, self.inspeccion_callback, 10)
+        self.inspeccion_aceptada = False
+        self.contador_inspeccion = 0
+        self.ticks_tarea_actual = 0
+
+        # Estado de la ruta para panel_inspeccion
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.estado_pub = self.create_publisher(String, '/ruta/estado', latched)
+        self.estado_publicado = None
+
+        # Publicador de velocidad y suscriptores
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.create_subscription(Imu, '/imu', self.imu_callback, 10)
         self.create_subscription(Odometry, '/odom', self.odom_callback, 10)
         self.create_subscription(LaserScan, '/tof/center/scan', self.tof_callback, 10)
         self.create_subscription(Image, '/camera/image_raw', self.camara_callback, 10)
 
-        # Bucle de control a 20 Hz
         self.timer = self.create_timer(0.05, self.ciclo_control)
-        self.get_logger().info('Nodo ruta_escenario1 iniciado (modo fusion IMU + Odometria).')
+        self.get_logger().info('Nodo ruta_escenario1 iniciado.')
 
     def imu_callback(self, msg):
         yaw_crudo = quaternion_a_yaw(msg.orientation)
@@ -93,17 +122,14 @@ class RutaEscenario1(Node):
             self.odom_recibida = True
             return
 
-        # Distancia recorrida en el ultimo paso segun encoders
         dx_odom = ox - self.odom_x_prev
         dy_odom = oy - self.odom_y_prev
         paso = math.hypot(dx_odom, dy_odom)
 
-        # Detectar si el movimiento fue hacia adelante o hacia atras respecto al yaw de odom
         oyaw = quaternion_a_yaw(msg.pose.pose.orientation)
         direccion = math.cos(math.atan2(dy_odom, dx_odom) - oyaw) if paso > 1e-5 else 1.0
         signo = 1.0 if direccion >= 0 else -1.0
 
-        # Proyectar el avance usando el rumbo real de la IMU (evita deriva angular)
         self.x += signo * paso * math.cos(self.yaw)
         self.y += signo * paso * math.sin(self.yaw)
 
@@ -115,15 +141,84 @@ class RutaEscenario1(Node):
         validos = [r for r in msg.ranges if msg.range_min < r < msg.range_max]
         if validos:
             self.distancia_min_tof = min(validos)
-        # En el futuro se puede activar:
-        # self.obstaculo_detectado = (self.distancia_min_tof < 0.35)
 
     def camara_callback(self, msg):
-        # Espacio reservado para procesamiento de vision o captura de fotos
-        pass
+        self.ultima_imagen = msg
+
+    def guardar_foto_empaquetamiento(self):
+        if self.ultima_imagen is None:
+            self.get_logger().warn('No hay imagen disponible para foto de empaquetamiento.')
+            return
+        try:
+            frame = self.bridge.imgmsg_to_cv2(self.ultima_imagen, desired_encoding='bgr8')
+            carpeta = os.path.expanduser('~/colmibot_fotos')
+            os.makedirs(carpeta, exist_ok=True)
+            ts = time.strftime('%Y%m%d_%H%M%S')
+            ruta_foto = os.path.join(carpeta, f'zona_empaquetamiento_{ts}.png')
+            cv2.imwrite(ruta_foto, frame)
+            self.get_logger().info(f'Foto de zona de empaquetamiento guardada: {ruta_foto}')
+        except Exception as exc:
+            self.get_logger().error(f'Error al guardar foto de empaquetamiento: {exc}')
+
+    def avanzar_siguiente_waypoint(self):
+        self.indice_wp += 1
+        if self.indice_wp >= len(self.waypoints):
+            self.estado = 'FIN'
+            self.get_logger().info('Ruta completada con exito.')
+        else:
+            self.estado = 'GIRAR'
+
+    def iniciar_inspeccion(self, ticks_tarea):
+        self.ticks_tarea_actual = ticks_tarea
+        if not self.inspeccion_cli.service_is_ready():
+            self.get_logger().warn('alinear_aruco no disponible: esperando en punto...')
+            self.empezar_tarea()
+            return
+        self.estado = 'INSPECCION'
+        self.inspeccion_aceptada = False
+        self.contador_inspeccion = int(self.timeout_inspeccion / 0.05)
+        self.cmd_pub.publish(Twist())
+        self.get_logger().info('Punto de control: pidiendo alineacion a alinear_aruco...')
+        self.inspeccion_cli.call_async(Trigger.Request()).add_done_callback(self.respuesta_inspeccion)
+
+    def respuesta_inspeccion(self, future):
+        if self.estado != 'INSPECCION':
+            return
+        res = future.result()
+        if res is not None and res.success:
+            self.inspeccion_aceptada = True
+            self.get_logger().info(f'alinear_aruco: {res.message}')
+        else:
+            motivo = res.message if res is not None else 'sin respuesta'
+            self.get_logger().warn(f'alinear_aruco no inicio ({motivo}): esperando en punto...')
+            self.empezar_tarea()
+
+    def inspeccion_callback(self, msg):
+        if self.estado == 'INSPECCION' and self.inspeccion_aceptada and msg.data in ('LISTO', 'FALLO'):
+            self.get_logger().info(f'Inspeccion terminada ({msg.data}). Continuando ruta...')
+            self.avanzar_siguiente_waypoint()
+
+    def empezar_tarea(self):
+        self.estado = 'TAREA'
+        self.contador_tarea = self.ticks_tarea_actual
+        self.foto_tomada_en_tarea = False
+
+    def publicar_estado(self):
+        texto = f'{self.estado} wp={self.indice_wp + 1}'
+        if texto != self.estado_publicado:
+            self.estado_publicado = texto
+            self.estado_pub.publish(String(data=texto))
 
     def ciclo_control(self):
+        self.publicar_estado()
         if not (self.odom_recibida and self.imu_recibida) or self.estado == 'FIN':
+            return
+
+        if self.estado == 'INSPECCION':
+            self.contador_inspeccion -= 1
+            if self.contador_inspeccion <= 0:
+                self.get_logger().warn('Timeout de inspeccion. Continuando ruta...')
+                self.avanzar_siguiente_waypoint()
             return
 
         cmd = Twist()
@@ -132,7 +227,7 @@ class RutaEscenario1(Node):
             self.cmd_pub.publish(cmd)
             return
 
-        objetivo_x, objetivo_y = self.waypoints[self.indice_wp]
+        objetivo_x, objetivo_y, caja_xy, ticks_tarea, usar_aruco = self.waypoints[self.indice_wp]
         dx = objetivo_x - self.x
         dy = objetivo_y - self.y
         distancia = math.hypot(dx, dy)
@@ -140,14 +235,14 @@ class RutaEscenario1(Node):
         error_angular = normalizar_angulo(angulo_deseado - self.yaw)
 
         if self.estado == 'GIRAR':
-            if abs(error_angular) > 0.025:  # Tolerancia ~1.4 grados con IMU
+            if abs(error_angular) > 0.025:
                 vel_angular = max(min(1.4 * error_angular, 0.55), -0.55)
                 if abs(vel_angular) < 0.20:
                     vel_angular = 0.20 if vel_angular > 0 else -0.20
                 cmd.angular.z = vel_angular
             else:
                 self.estado = 'PAUSA'
-                self.contador_pausa = 5  # 0.25 s de estabilizacion antes de avanzar
+                self.contador_pausa = 5
                 self.get_logger().info(
                     f'Alineado (IMU) hacia WP {self.indice_wp + 1}: ({objetivo_x}, {objetivo_y})'
                 )
@@ -159,8 +254,8 @@ class RutaEscenario1(Node):
                 self.estado = 'AVANZAR'
 
         elif self.estado == 'AVANZAR':
-            if distancia > 0.07:
-                # Si en un tramo largo el rumbo se desvia >12°, re-alinear en el sitio
+            tolerancia = 0.04 if caja_xy is not None else 0.07
+            if distancia > tolerancia:
                 if abs(error_angular) > 0.21:
                     self.estado = 'GIRAR'
                 else:
@@ -170,12 +265,43 @@ class RutaEscenario1(Node):
                 self.get_logger().info(
                     f'Waypoint {self.indice_wp + 1} alcanzado en ({self.x:.2f}, {self.y:.2f})'
                 )
-                self.indice_wp += 1
-                if self.indice_wp >= len(self.waypoints):
-                    self.estado = 'FIN'
-                    self.get_logger().info('Ruta completada con exito.')
+                if caja_xy is not None:
+                    self.estado = 'GIRAR_A_OBJETIVO'
                 else:
-                    self.estado = 'GIRAR'
+                    self.avanzar_siguiente_waypoint()
+
+        elif self.estado == 'GIRAR_A_OBJETIVO':
+            obj_x, obj_y = caja_xy
+            angulo_objetivo = math.atan2(obj_y - self.y, obj_x - self.x)
+            error_obj = normalizar_angulo(angulo_objetivo - self.yaw)
+
+            if abs(error_obj) > 0.025:
+                vel_angular = max(min(1.4 * error_obj, 0.55), -0.55)
+                if abs(vel_angular) < 0.20:
+                    vel_angular = 0.20 if vel_angular > 0 else -0.20
+                cmd.angular.z = vel_angular
+            else:
+                if ticks_tarea > 0 and usar_aruco and self.inspeccion_aruco:
+                    self.iniciar_inspeccion(ticks_tarea)
+                    return
+                if ticks_tarea > 0:
+                    self.ticks_tarea_actual = ticks_tarea
+                    self.empezar_tarea()
+                    self.get_logger().info(
+                        f'Camara apuntando a {caja_xy}. Tomando foto sin ArUco...'
+                    )
+                else:
+                    self.avanzar_siguiente_waypoint()
+
+        elif self.estado == 'TAREA':
+            if self.contador_tarea > 0:
+                if not self.foto_tomada_en_tarea and not usar_aruco and self.contador_tarea <= (self.ticks_tarea_actual // 2):
+                    self.foto_tomada_en_tarea = True
+                    self.guardar_foto_empaquetamiento()
+                self.contador_tarea -= 1
+            else:
+                self.get_logger().info('Tarea completada. Continuando ruta...')
+                self.avanzar_siguiente_waypoint()
 
         self.cmd_pub.publish(cmd)
 

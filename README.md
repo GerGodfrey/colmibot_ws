@@ -1061,46 +1061,212 @@ colmibotbasics:
 
 #### Descripción del escenario
 
-Entorno de simulación ligero en Gazebo (`escenario1.sdf`) que representa un almacén de $16 \times 10\text{ m}$ con pasillos de $2\text{ m}$ de ancho, diseñado con primitivas geométricas estáticas para optimizar el consumo de memoria y gráficos integrados.
+Entorno de simulación en Gazebo (`escenario1.sdf`) que representa un almacén completo de $16 \times 10\text{ m}$ con pasillos de $2\text{ m}$ de ancho, diseñado con primitivas geométricas estáticas y motor de render `ogre2` para integrar navegación autónoma, evasión de obstáculos dinámicos e inspección visual con marcadores ArUco.
 
-- **Área de almacenamiento:** 16 grupos de cajas apiladas en dos niveles ($60\text{ cm}$ de altura) distribuidos en una franja superior (5 grupos), una inferior (6 grupos), una izquierda (3 grupos) y dos islas centrales (2 grupos cada una), montados sobre pallets comerciales sólidos de $1.20 \times 0.80 \times 0.14\text{ m}$.
-- **Zona de empaquetamiento ($7 \times 4\text{ m}$):** Dos bandas transportadoras paralelas, un arco de emplayado con rollo de film, una estación etiquetadora, una mesa final de clasificación y una tarima de recepción.
-- **Robot (Colmibot):** Aparece en la esquina superior derecha ($X = 6.5\text{ m}, Y = 4.5\text{ m}$) con orientación inicial de $-90^\circ$ ($-1.5708\text{ rad}$) apuntando hacia el interior del almacén, con cámara frontal, IMU y 3 sensores ToF activos.
+- **Área de almacenamiento:** 18 grupos de cajas apiladas en dos niveles ($60\text{ cm}$ de altura; 6 cajas por tarima: 3 inferiores `b1..b3` y 3 superiores `t1..t3`) distribuidos en una franja superior (5 grupos), una inferior (6 grupos), una izquierda (3 grupos) y dos islas centrales (2 grupos cada una), montados sobre pallets comerciales sólidos de $1.20 \times 0.80 \times 0.14\text{ m}$.
+  - *Acondicionamiento visual:* Las cajas tienen una separación física de $2.0\text{ cm}$ entre sí y alternan tres tonos de cartón contrastados para facilitar la segmentación por bordes/color. Además, en los 3 grupos con marcador ArUco (`grupo_sup_4`, `grupo_isla1_2` y `grupo_inf_4`) la tarima se oscureció para evitar falsos positivos en el detector.
+- **Zona de empaquetamiento ($X \in [1, 8]\text{ m},\; Y \in [-2, 2]\text{ m}$):** Dos bandas transportadoras paralelas, un arco de emplayado con rollo de film, una estación etiquetadora, una mesa final de clasificación y una tarima de recepción.
+- **Puntos de control con marcadores ArUco (`DICT_4X4_50`, placa de $16 \times 16\text{ cm}$, código de $10 \times 10\text{ cm}$):**
+  - `aruco_0` (`model://aruco_marker_0`): ubicado en `grupo_sup_4` (`(0.55, 4.348, 0.225)`), orientado hacia $-Y$.
+  - `aruco_1` (`model://aruco_marker_1`): ubicado en `grupo_isla1_2` (`(-4.348, -1.20, 0.225)`), orientado hacia $+X$ sobre el pasillo central.
+  - `aruco_2` (`model://aruco_marker_2`): ubicado en `grupo_inf_4` (`(0.80, -4.348, 0.225)`), orientado hacia $+Y$.
+- **Obstáculos dinámicos (`obstaculos_escenario1.py`):** Dos cajas rojas que aparecen dinámicamente en los pasillos superior e inferior al aproximarse el robot, obligando a detenerse y conmutar a modo `MANUAL` hasta que el operador las retira y autoriza el regreso a `AUTO`.
+- **Robot (Colmibot):** Aparece en la esquina superior derecha ($X = 6.5\text{ m}, Y = 4.5\text{ m}$) con orientación inicial de $-90^\circ$ ($-1.5708\text{ rad}$), apuntando hacia el interior del almacén, con cámara frontal, IMU y 3 sensores ToF activos.
 
 #### Ejecución del escenario
 
-1. **Compilar el paquete con enlaces simbólicos y cargar el entorno:**
+1. **Compilar los paquetes y cargar el entorno:**
 
    ```bash
    cd ~/colmibot_ws
-   colcon build --packages-select robot_description --symlink-install
+   colcon build --symlink-install
    source install/setup.bash
    ```
 
-2. **Lanzar la simulación completa (mundo, robot, sensores y puente ROS 2):**
+2. **Lanzar el sistema completo integrado** (mundo, obstáculos dinámicos, ruta, freno, ArUco y panel de operador):
 
    ```bash
-   ros2 launch robot_description gazebo_escenario1.launch.py
+   export LIBGL_ALWAYS_SOFTWARE=1
+   ros2 launch colmibot_inspect colmibot_escenario1.launch.py
    ```
 
-3. **(Opcional) Visualizar la cámara del robot en otra terminal:**
+3. **Variantes de lanzamiento:**
 
-   ```bash
-   ros2 run rqt_image_view rqt_image_view
-   ```
-
-   Seleccionar el tópico `/camera/image_raw`.
+   | Variante | Comando |
+   |---|---|
+   | Sistema completo por defecto (ruta + obstáculos + 3 ArUco + panel) | `ros2 launch colmibot_inspect colmibot_escenario1.launch.py` |
+   | Sin obstáculos dinámicos (recorrido continuo sin pausas manuales) | `ros2 launch colmibot_inspect colmibot_escenario1.launch.py obstaculos:=false` |
+   | Solo ambiente en Gazebo (sin ruta ni panel de inspección) | `ros2 launch robot_description gazebo_escenario1.launch.py` |
 
 #### Notas
 
-Este escenario puede servir como referencia para la simulación de un almacén, aunque no puede ser replicado físicamente.
+Este escenario sirve como validación integral a escala de almacén de todas las capas del sistema: navegación por odometría + IMU, seguridad ToF, modo dual AUTO/MANUAL, alineación visual con ArUco, conteo de cajas y registro fotográfico de zonas sin marcador.
 
 #### Problemas y soluciones
 
-- **Fallo de renderizado de sensores (ogre):** El plugin de sensores de Gazebo Sim requiere ogre2 para publicar imágenes y datos LiDAR/ToF; se configuró `<render_engine>ogre2</render_engine>` dentro de `escenario1.sdf`.
-- **Alto consumo de recursos por mallas externas:** Importar modelos detallados como `model://pallet` sobrecarga la GPU integrada; se sustituyeron los pallets y la maquinaria por primitivas `<box>` y `<cylinder>` estáticas.
-- **Mallas del robot no encontradas con `--symlink-install`:** Gazebo no resolvía `package://robot_description/meshes/...` al usar enlaces simbólicos (`Unable to find file with URI`). Se solucionó en `gazebo_escenario1.launch.py` reemplazando dinámicamente `package://robot_description` por `file://{pkg}` al leer el URDF.
-- **Orientación inicial hacia la pared:** El robot aparecía mirando hacia los pallets superiores; se ajustó el ángulo de orientación inicial.
+- **Fallo de renderizado de sensores (ogre):** El plugin de sensores de Gazebo Sim requiere `ogre2` para publicar imágenes y datos LiDAR/ToF. Se configuró `<render_engine>ogre2</render_engine>` dentro de `escenario1.sdf`.
+
+- **Alto consumo de recursos por mallas externas:** Importar modelos detallados como `model://pallet` sobrecarga la GPU integrada. Se sustituyeron los pallets y la maquinaria por primitivas `<box>` y `<cylinder>` estáticas.
+
+- **Mallas del robot no encontradas con `--symlink-install`:** Gazebo no resolvía `package://robot_description/meshes/...` al usar enlaces simbólicos (`Unable to find file with URI`). Se solucionó en `gazebo_escenario1.launch.py`, reemplazando dinámicamente `package://robot_description` por `file://{pkg}` al leer el URDF.
+
+- **Activación prematura de `safety_stop` frente al pallet:** La tarima comercial ($1.20 \times 0.80\text{ m}$) sobresale 25 cm por delante de las cajas donde se pega el ArUco. Con la distancia objetivo original de escenarioLab (0.40 m), el robot quedaba a menos de 15 cm del borde del pallet y disparaba el mensaje `Obstáculo enfrente`. Se configuró `target_distance: 0.90` en `colmibot_escenario1.launch.py`, dejando aproximadamente 65 cm libres frente al pallet durante la alineación.
+
+---
+
+### Ruta escenario 1
+
+#### Funcionamiento
+
+Nodo de navegación e inspección autónoma (`ruta_escenario1.py`) en el paquete `colmibotbasics` que guía al robot por los pasillos del almacén mediante una máquina de estados finitos (`GIRAR` $\rightarrow$ `PAUSA` $\rightarrow$ `AVANZAR` $\rightarrow$ `GIRAR_A_OBJETIVO` $\rightarrow$ `INSPECCION` / `TAREA` $\rightarrow$ `FIN`), publicando en `/cmd_vel_auto` (remapeado en el launch completo).
+
+- **Waypoints y puntos de control (13 tramos):** Lista de tuplas `(wp_x, wp_y, objetivo_xy, ticks_tarea, usar_aruco)` que parte del almacén `(6.5, 4.5)`, recorre el pasillo superior, el pasillo izquierdo, el pasillo central entre islas, el pasillo de empaquetamiento y el pasillo inferior hasta salir en `(7.2, -3.05)`.
+
+  1. **3 puntos de inspección con ArUco + conteo de cajas:**
+     - `WP 2` `(0.55, 3.05)` $\rightarrow$ gira hacia `(0.55, 4.35)` (`ArUco 0`, `grupo_sup_4`).
+     - `WP 6` `(-3.05, -1.20)` $\rightarrow$ gira hacia `(-4.35, -1.20)` (`ArUco 1`, `grupo_isla1_2`).
+     - `WP 12` `(0.80, -3.05)` $\rightarrow$ gira hacia `(0.80, -4.35)` (`ArUco 2`, `grupo_inf_4`).
+
+     En cada uno cede el control a `alinear_aruco` mediante el servicio `/alinear_aruco/iniciar`, que alinea el marcador a `0.90 m`, retrocede a `1.25 m`, captura la imagen en `/inspeccion/foto`, ejecuta `box_detector` y actualiza la tabla en `panel_inspeccion` (`puntos: [0, 1, 2]`).
+
+  2. **1 punto de captura visual sin ArUco:**
+     - `WP 9` `(-0.10, 0.00)` $\rightarrow$ gira hacia `(2.00, 0.00)` (apuntando en $+X$ hacia la **Zona de Empaquetamiento**), permanece detenido $3.0\text{ s}$ (`60` ciclos a $20\text{ Hz}$) y guarda una fotografía cruda en `~/colmibot_fotos/zona_empaquetamiento_<timestamp>.png` sin invocar a `box_detector` ni alterar el inventario de estantes.
+
+- **Fusión IMU + Odometría:** El rumbo real (`yaw`) se lee desde `/imu` para evitar deriva en los giros, mientras que `/odom` aporta únicamente el desplazamiento lineal incremental ($\Delta d$), proyectado sobre el ángulo de la IMU para estimar $(X, Y)$ en tiempo real.
+
+- **Integración con seguridad y modo dual:** Al operar bajo `colmibot_escenario1.launch.py`, el robot frena automáticamente ante las dos cajas rojas dinámicas (`safety_stop`), conmuta a `MANUAL` en `mode_manager` y retoma exactamente el waypoint pendiente cuando el operador retira el obstáculo y pulsa **Volver a AUTO**.
+
+#### Diagrama de la máquina de estados y flujo de variables
+
+```text
++-------------------------------------------------------------------+
+| ENTRADAS CONTINUAS (Callbacks de sensores y servicios)            |
+|  * /imu  ---> yaw (orientación real sin derrape)                  |
+|  * /odom ---> paso (Δd) ---> proyectado con yaw ---> (x, y)       |
+|  * /alinear_aruco/estado ---> 'LISTO' / 'FALLO'                   |
++---------------------------------+---------------------------------+
+                                  |
+                                  v
++-------------------------------------------------------------------+
+| BUCLE DE CONTROL (20 Hz) -> publica en /cmd_vel_auto              |
+|  Lee (objetivo_x, objetivo_y, caja_xy, ticks_tarea, usar_aruco)   |
++---------------------------------+---------------------------------+
+                                  |
+                                  v
+                     +-------------------------+
+                     |      estado = GIRAR     |◄--------------------+
+                     |  linear.x  = 0.0        |                     |
+                     |  angular.z = Kp * error |                     |
+                     +------------+------------+                     |
+                                  |                                  |
+                      |error_angular| <= 0.025 rad                   |
+                                  v                                  |
+                     +-------------------------+                     |
+                     |      estado = PAUSA     |                     |
+                     |  contador_pausa: 5 -> 0 |                     |
+                     +------------+------------+                     |
+                                  |                                  |
+                        contador_pausa == 0                          |
+                                  v                                  |
+                     +-------------------------+                     |
+                     |     estado = AVANZAR    |                     |
+                     |  linear.x  = 0.14..0.30 |                     |
+                     |  angular.z = corrección |                     |
+                     +------+-----------+------+                     |
+                            |           |                            |
+   |error_angular| > 0.21   |           |  distancia <= tol          |
+            +---------------+           v                            |
+            |              +-------------------------+               |
+            +------------->|  ¿caja_xy is not None?  |               |
+                           +------+-----------+------+               |
+                                  |           |                      |
+                             [NO] |           | [SÍ]                 |
+            +---------------------+           v                      |
+            |                     +-------------------------+       |
+            |                     | estado=GIRAR_A_OBJETIVO |       |
+            |                     | ang = atan2(dy_obj,dx)  |       |
+            |                     +------------+------------+       |
+            |                                  |                    |
+            |                      |error_obj| <= 0.025 rad         |
+            |                                  v                    |
+            |                     +-------------------------+       |
+            |                     |     ¿usar_aruco?        |       |
+            |                     +------+-----------+------+       |
+            |                            |           |              |
+            |                       [SÍ] |           | [NO]         |
+            |                            v           v              |
+            |             +-------------------+ +----------------+  |
+            |             | estado=INSPECCION | |  estado=TAREA  |  |
+            |             | (alinear_aruco)   | | (foto empaque) |  |
+            |             +---------+---------+ +-------+--------+  |
+            |                       |                   |           |
+            |                LISTO / FALLO      contador_tarea == 0 |
+            |                       |                   |           |
+            +-----------------------+-------------------+           |
+                                    v                               |
+                       +-------------------------+                  |
+                       |   indice_wp += 1        |                  |
+                       +------+-----------+------+                  |
+                              |           |                         |
+             indice_wp < total|           | indice_wp >= total      |
+                  +-----------+           v                         |
+                  |            +-------------------------+          |
+                  |            |       estado = FIN      |          |
+                  |            +-------------------------+          |
+                  |                                                 |
+                  +-----------------(Publica Twist) ----------------+
+```
+
+#### Ejecución y réplica
+
+1. **Compilar el espacio de trabajo y cargar el entorno:**
+
+   ```bash
+   cd ~/colmibot_ws
+   colcon build --symlink-install
+   source install/setup.bash
+   ```
+
+2. **Lanzar el sistema integrado en una sola terminal:**
+
+   ```bash
+   export LIBGL_ALWAYS_SOFTWARE=1
+   ros2 launch colmibot_inspect colmibot_escenario1.launch.py
+   ```
+
+3. **Operación durante la corrida:**
+
+   - Ante cada caja roja dinámica, el panel cambia a `MANUAL` (`Obstáculo enfrente`). Retirar la caja (o rodearla en manual) y pulsar **Volver a AUTO** para continuar el recorrido.
+   - Las fotos de inspección con detecciones (`pc_0_*.png`, `pc_1_*.png`, `pc_2_*.png`) y la captura de la zona de empaquetamiento (`zona_empaquetamiento_*.png`) se almacenan automáticamente en `~/colmibot_fotos/`.
+
+#### Resultados de integración y técnica del conteo
+
+En la corrida completa sobre `escenario1` (Ruta: `FIN wp=14`, Inspección: `LISTO`), el robot completó los 3/3 puntos de control en modo autónomo y registró la siguiente distribución en el panel de operador:
+
+| Punto de control | Ubicación y orientación | Cajas físicas | Cajas detectadas | Eficiencia sobre cajas libres |
+|---|---|---:|---:|---:|
+| ArUco 0 (`grupo_sup_4`) | Franja superior, cara hacia $-Y$ | 6 | 3 | 60 % (3/5) |
+| ArUco 1 (`grupo_isla1_2`) | Pasillo central, cara hacia $+X$ | 6 | 5 | 100 % (5/5) |
+| ArUco 2 (`grupo_inf_4`) | Franja inferior, cara hacia $+Y$ | 6 | 1 | 20 % (1/5) |
+| **Total** | **3/3 puntos completados** | **18** | **9** | — |
+
+La diferencia entre las 6 cajas físicas por tarima y el conteo reportado por `box_detector` responde a tres factores físicos y algorítmicos comprobados en simulación:
+
+1. **Oclusión parcial por el marcador ArUco (techo efectivo de 5/6 cajas):** La placa blanca de $16 \times 16\text{ cm}$ del ArUco está adherida sobre la cara frontal de la caja inferior central (`b2`). Dado que `box_detector` segmenta por color cartón en el espacio HSV y filtra contornos por solidez, el recuadro blanco fragmenta la máscara de `b2` y hace que sea descartada. Por ello, detectar 5 cajas en ArUco 1 representa el 100 % de las cajas no ocluidas.
+
+2. **Incidencia de la fuente de luz direccional en ogre2:** El mundo utiliza una luz direccional única (`<direction>-0.3 0.3 -0.9</direction>`), mientras que las tres estaciones miran en direcciones ortogonales:
+   - **ArUco 1 (+X, iluminación oblicua lateral):** Mantiene el contraste entre tonos de cartón y las ranuras de 2 cm, separando las 5 cajas libres.
+   - **ArUco 0 (-Y, iluminación frontal directa):** Satura el canal de brillo (V en HSV) y atenúa la separación visual entre cajas claras contiguas, fusionando regiones que el filtro descarta por relación de aspecto.
+   - **ArUco 2 (+Y, contraluz / sombra propia):** Reduce uniformemente la luminancia de toda la cara y funde las cajas oscuras en un solo bloque continuo.
+
+3. **Compromiso entre margen de seguridad y resolución espacial:** Para evitar que el borde sobresaliente del pallet (25 cm) active el paro de seguridad ToF, el robot alinea a 0.90 m y captura a 1.25 m. A esa distancia ($640 \times 480\text{ px}$), la separación física de 2 cm entre cajas equivale apenas a 6–8 px, evidenciando la sensibilidad de la segmentación clásica por color frente a iluminación no uniforme y dejando documentada la migración hacia visión RGB-D o detección basada en aprendizaje profundo (YOLO) como mejora futura.
+
+#### Problemas y soluciones
+
+- **Oscilación angular de `alinear_aruco` a 0.90 m:** Al aumentar la distancia de alineación de 0.40 m a 0.90 m para librar el pallet, la estimación angular de OpenCV sobre un marcador de 10 cm presenta un ruido natural de $\pm 8^\circ$–$10^\circ$, provocando que el nodo agotara los 5 intentos buscando una tolerancia de 1.5 cm y regresara sin tomar foto.
+  - **Solución:** Se ajustaron `tol_position: 0.07` (7 cm) y `tol_angle_deg: 6.0` ($6^\circ$) en `colmibot_escenario1.launch.py`, y se añadió el parámetro opcional `foto_en_fallo` (`False` por defecto para no alterar escenarioLab, activado en escenario1) en `alinear_aruco.py` para garantizar la captura de respaldo a 1.25 m.
+
+- **Fusión de cajas contiguas en la máscara HSV:** Con la separación inicial de 2 mm, las cajas se unían en una sola mancha café a 1.25 m de distancia. Se amplió la separación a 2.0 cm y se alternaron tres tonos de cartón en `escenario1.sdf`.
 
 ### Escenario Lab
 
@@ -1856,13 +2022,20 @@ Cambios propuestos que dependen del trabajo de otros integrantes o que se dejaro
 2. **Integración:** `detect_boxes()` se usará como librería desde el `inspector`, sin modificar su nodo.
 3. **Botones del control PS:** **X** (mantener) para moverse en MANUAL, **Cuadrado** para pedir volver a AUTO (`resume_auto`), **Círculo** para el paro de emergencia (`estop`, siempre activo). Confirmar los índices con `ros2 topic echo /joy` antes de fijarlos.
 
-#### Para Tania
-1. **Cambio en el launch:** `gazebo_escenarioLab.launch.py` ahora es solo el ambiente. Para manejar con el control PS o correr la ruta con freno: `ros2 launch colmibot_inspect colmibot_escenarioLab.launch.py [ruta:=true]`.
-2. **Obstáculos:** la caja pasó a x = 2.40 (a 2.50 quedaba a 0.325 m del punto de control 2) y se agregó `persona_fija`. Al colocar obstáculos nuevos, dejar **≥ 0.40 m** libres antes de cada punto de control. ¿De acuerdo?
-3. **Timers en reloj real:** los `TimerAction` no siguen el tiempo simulado. ¿Pasamos los obstáculos que deben aparecer "de regreso" a un disparador por posición del robot o por evento, en lugar de por tiempo?
-4. **Estado de la ruta para el `inspector` (paso 8):** el inspector necesita saber cuándo la ruta está en `TAREA` (punto de control planeado) para tomar la foto ahí. ¿Podemos agregar a `ruta_escenarioLab` un publicador `/ruta/estado` (`std_msgs/String`) con el estado y el waypoint actual?
-5. **ArUco en `escenario1.sdf`:** en `escenarioLab` ya están (Elena). ¿En qué estantes y a qué altura van en `escenario1`?
-6. **`wheel_separation`:** el URDF dice 0.174 m y el CAD ~0.178–0.186 m. ¿Cuál es el valor real?
+
+#### Respuestas de Tania (integración `escenario1`)
+
+1. **Cambio en el launch:** De acuerdo. Se mantuvo exactamente la misma arquitectura por capas en `escenario1`: `gazebo_escenario1.launch.py` levanta únicamente el ambiente y `colmibot_escenario1.launch.py` orquesta el sistema completo (ruta, obstáculos dinámicos, 3 ArUco, freno, modos y panel de operador)[cite: 14, 15].
+2. **Margen libre en obstáculos ($\ge 0.40\text{ m}$):** De acuerdo. En `escenario1` también se respetó este criterio ubicando las cajas rojas dinámicas en los tramos centrales de los pasillos (lejos de las estaciones de inspección) y configurando `target_distance: 0.90 m` para evitar que el borde sobresaliente de las tarimas dispare `safety_stop`[cite: 14, 15].
+3. **Disparador por posición en lugar de `TimerAction`:** En `escenario1` ya se implementó así mediante `obstaculos_escenario1.py`, que suscribe a `/odom` e `/imu` y crea o elimina las cajas rojas según la posición del robot en el mapa (independiente del RTF de la simulación); podemos replicar este mismo esquema en `escenarioLab`[cite: 14, 15].
+4. **Publicador `/ruta/estado` para el `inspector`:** Ya quedó implementado con QoS `transient_local` (publicando `"<ESTADO> wp=<N>"`) tanto en `ruta_escenarioLab.py` como en `ruta_escenario1.py`, listo para integrarse con el nodo `inspector` en el paso 8[cite: 14, 15].
+5. **Ubicación y altura de los ArUco en `escenario1.sdf`:** Ya quedaron integrados 3 marcadores (`DICT_4X4_50`, placa de $16 \times 16\text{ cm}$, código de $10 \times 10\text{ cm}$) centrados sobre la caja inferior central (`b2`) a una altura de **$Z = 0.225\text{ m}$**[cite: 14]:
+   - `aruco_0` (`ID 0`) en `grupo_sup_4` — pose `(0.55, 4.348, 0.225)`, orientado hacia $-Y$.
+   - `aruco_1` (`ID 1`) en `grupo_isla1_2` — pose `(-4.348, -1.20, 0.225)`, orientado hacia $+X$ (pasillo central).
+   - `aruco_2` (`ID 2`) en `grupo_inf_4` — pose `(0.80, -4.348, 0.225)`, orientado hacia $+Y$.
+   - *(Adicionalmente, en `WP 9` `(-0.10, 0.00)` el robot gira hacia $+X$ para tomar una foto sin ArUco de la zona de empaquetamiento).*
+6. **`wheel_separation`:** El valor correcto para la cinemática diferencial es **$0.174\text{ m}$**, ya que corresponde a la distancia **centro a centro** entre los planos medios de ambas llantas (`CLM_Llanta60mmD_1` y `CLM_Llanta60mmD_2`) medida entre sus *joints* en el CAD/URDF[cite: 15]. El rango `~0.178–0.186 m` corresponde al ancho exterior contando el grosor completo de las llantas y mazas; además, como las rutas leen el rumbo (`yaw`) directamente de `/imu` y usan `/odom` solo para desplazamiento lineal ($\Delta d$), esa variación no introduce deriva angular[cite: 15].
+
 
 #### Para Elena
 1. **Botones en el código:** ¿agregamos a `play_station_turtle_controller` (o a un nodo pequeño) que Cuadrado llame `/colmibot/resume_auto` y Círculo `/colmibot/estop`?
