@@ -39,6 +39,12 @@ class AlinearAruco(Node):
         self.muestras = p("muestras", 3).value                        # detecciones a promediar
         self.max_linear = p("max_linear", 0.06).value                 # m/s
         self.max_angular = p("max_angular", 0.4).value                # rad/s
+        # Minimos para vencer la zona muerta de los motores y tolerancias al moverse.
+        # Gazebo: 0.02 m/s, 0.08 rad/s, 5 mm, 1.5 grados. Robot real: mas altos.
+        self.min_linear = p("min_linear", 0.02).value                 # m/s
+        self.min_angular = p("min_angular", 0.08).value               # rad/s
+        self.tol_mover = p("tol_mover", 0.005).value                  # m
+        self.tol_giro_mover = math.radians(p("tol_giro_mover_deg", 1.5).value)
         # Cámara a 1.25 m: ve el grupo completo (1 m de ancho, 0.60 m de alto).
         # Más cerca no alcanza la fila de arriba (la cámara está a 13.8 cm, 6° hacia abajo).
         self.distancia_foto = p("distancia_foto", 1.25).value         # m, cámara-cajas para la foto
@@ -206,26 +212,26 @@ class AlinearAruco(Node):
             err = normalize_angle(rumbo - yaw)
             if abs(err) > math.pi / 2:
                 err = normalize_angle(err - math.pi)
-            if abs(err) < math.radians(1.5):
+            if abs(err) < self.tol_giro_mover:
                 self.paso = "AVANZAR"
             else:
-                cmd.angular.z = self.limitar(1.5 * err, self.max_angular, 0.08)
+                cmd.angular.z = self.limitar(1.5 * err, self.max_angular, self.min_angular)
 
         elif self.paso == "AVANZAR":
             # Distancia restante proyectada sobre la dirección actual (negativa = retroceder).
             resto = (gx - x) * math.cos(yaw) + (gy - y) * math.sin(yaw)
-            if abs(resto) < 0.005:
+            if abs(resto) < self.tol_mover:
                 self.paso = "GIRAR_FINAL"
             else:
-                cmd.linear.x = self.limitar(1.0 * resto, self.velocidad, 0.02)
+                cmd.linear.x = self.limitar(1.0 * resto, self.velocidad, self.min_linear)
 
         elif self.paso == "GIRAR_FINAL":
             err = normalize_angle(gyaw - yaw)
-            if abs(err) < math.radians(1.0):
+            if abs(err) < self.tol_giro_mover:
                 self.stop()
                 self.al_llegar()
                 return
-            cmd.angular.z = self.limitar(1.5 * err, self.max_angular, 0.08)
+            cmd.angular.z = self.limitar(1.5 * err, self.max_angular, self.min_angular)
 
         self.cmd_pub.publish(cmd)
 

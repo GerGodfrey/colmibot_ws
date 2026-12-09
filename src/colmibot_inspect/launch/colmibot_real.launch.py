@@ -105,7 +105,11 @@ def generate_launch_description():
         Node(package='colmibotbasics', executable='alinear_aruco', output='screen',
              parameters=[real, {'auto_start': False,
                                 'cmd_vel_topic': '/cmd_vel_auto',
-                                'target_distance': 0.40}],
+                                'target_distance': 0.40,
+                                # robot real: sin PID, debajo de esto los motores no mueven
+                                'max_linear': 0.12, 'min_linear': 0.10,
+                                'max_angular': 0.55, 'min_angular': 0.45,
+                                'tol_mover': 0.015, 'tol_giro_mover_deg': 3.0}],
              condition=IfCondition(inspeccion)),
         Node(package='colmibotbasics', executable='panel_inspeccion', output='screen',
              condition=IfCondition(LaunchConfiguration('panel'))),
