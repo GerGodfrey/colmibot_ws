@@ -41,6 +41,7 @@ def generate_launch_description():
     # El ToF derecho del robot real esta danado: safety_stop y mode_manager solo
     # usan el central y el izquierdo (sin el, el robot no frena por la derecha).
     tofs = {'sensors': ['center', 'left'], 'lateral_sensors': ['left']}
+    num = lambda c: PythonExpression(['float(', c, ')'])
     inspeccion = LaunchConfiguration('inspeccion')
     ver_cajas = IfCondition(PythonExpression([
         "'", inspeccion, "' == 'true' and '", LaunchConfiguration('ver_cajas'), "' == 'true'"]))
@@ -60,6 +61,10 @@ def generate_launch_description():
                               description='Dispositivo de la C920 (v4l2-ctl --list-devices)'),
         DeclareLaunchArgument('calibracion_camara', default_value='',
                               description='camera_info_url, p. ej. file:///home/<usuario>/c920.yaml'),
+        DeclareLaunchArgument('vel_min', default_value='0.12',
+                              description='m/s: velocidad minima de avance de la ruta'),
+        DeclareLaunchArgument('vel_max', default_value='0.15',
+                              description='m/s: velocidad maxima de avance de la ruta'),
         DeclareLaunchArgument('panel', default_value='false',
                               description='Panel de operador (solo si la Pi tiene pantalla)'),
         DeclareLaunchArgument('ver_cajas', default_value='false',
@@ -99,7 +104,12 @@ def generate_launch_description():
         Node(package='colmibot_inspect', executable='mode_manager',
              output='screen', parameters=[real, tofs]),
         Node(package='colmibotbasics', executable='ruta_escenarioLab', output='screen',
-             parameters=[real, {'inspeccion_aruco': inspeccion}],
+             parameters=[real, {
+                 'inspeccion_aruco': inspeccion,
+                 # Como el panel al 80-100 % (0.12-0.15 m/s), que si mueve al robot
+                 'vel_lineal_min': num(LaunchConfiguration('vel_min')),
+                 'vel_lineal_max': num(LaunchConfiguration('vel_max')),
+                 'correccion_max': 0.20}],
              remappings=[('/cmd_vel', '/cmd_vel_auto')],
              condition=IfCondition(LaunchConfiguration('ruta'))),
         Node(package='colmibotbasics', executable='alinear_aruco', output='screen',
