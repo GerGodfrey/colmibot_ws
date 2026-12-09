@@ -5,11 +5,12 @@ simulacion, asi que la ruta, mode_manager, safety_stop, alinear_aruco y el
 panel funcionan sin cambios.
 
   /cmd_vel (Twist)                 -> "v,w\\n" por USB serial al ESP32
-  "D,ms,pulsos_izq,pulsos_der,tofC,tofL,tofR" del ESP32 ->
+  "D,ms,pulsos_izq,pulsos_der,tofC,tofL,tofR,yaw,gz" del ESP32 ->
       /odom (Odometry) + TF odom -> base_link
       /tof/{center,left,right}/range (Range, REP 117: -inf muy cerca, +inf nada)
-      /imu (Imu)  SOLO orientacion calculada con la odometria, mientras la
-                  BMI270 no este conectada (imu_desde_odom:=true)
+      /imu (Imu)  orientacion (yaw) y giro (gz) de la BMI270. Si la IMU no
+                  responde (yaw = nan) y imu_desde_odom:=true, se calcula con
+                  la odometria (menos preciso en los giros)
 
 El ESP32 detiene los motores si no recibe ordenes en 0.5 s; safety_stop
 publica /cmd_vel a 20 Hz aunque sea cero, asi que en operacion normal no se
@@ -83,10 +84,29 @@ class ColmibotHW(Node):
         self.x = self.y = self.yaw = 0.0
         self.prev = None            # (ms, pulsos_izq, pulsos_der)
         self.n_lineas_malas = 0
+        self.n_lineas = 0           # lineas recibidas desde el ultimo diagnostico
+        self.n_datos = 0            # lineas D validas desde el ultimo diagnostico
+        self.ultima_desconocida = ''
+        self.imu_real = False       # True mientras el ESP32 mande yaw de la BMI270
 
         self.create_timer(0.01, self.leer)          # 100 Hz
         self.create_timer(1.0, self.conectar)       # reintenta si se desconecta
+        self.create_timer(5.0, self.diagnostico)
         self.conectar()
+
+    def diagnostico(self):
+        """Avisa si el ESP32 no esta mandando datos del firmware v2."""
+        if self.ser is not None:
+            if self.n_lineas == 0:
+                self.get_logger().warn(
+                    'El ESP32 no manda nada en 5 s. ¿Tiene cargado firmware/colmibot_esp32? '
+                    '¿Es el puerto correcto? (probar con picocom -b 115200 ' + self.puerto + ')')
+            elif self.n_datos == 0:
+                self.get_logger().warn(
+                    f'Llegan lineas del ESP32 pero ninguna es de datos (D,...). '
+                    f'¿Tiene otro programa cargado? Ultima linea: "{self.ultima_desconocida[:60]}"')
+        self.n_lineas = 0
+        self.n_datos = 0
 
     # ---------- serial ----------
     def conectar(self):
@@ -135,21 +155,35 @@ class ColmibotHW(Node):
     def procesar(self, linea):
         if not linea:
             return
+        self.n_lineas += 1
         if linea.startswith('#'):
             self.get_logger().info(f'ESP32: {linea[1:].strip()}')
             return
         partes = linea.split(',')
-        if partes[0] != 'D' or len(partes) != 7:
+        if partes[0] != 'D' or len(partes) not in (7, 9):
+            self.ultima_desconocida = linea
             return
         try:
             ms, izq, der = int(partes[1]), int(partes[2]), int(partes[3])
             tof = [int(v) for v in partes[4:7]]
+            # Firmware con IMU: yaw y gz al final ('nan' si la IMU no responde)
+            yaw_imu, gz_imu = ((float(partes[7]), float(partes[8]))
+                               if len(partes) == 9 else (math.nan, math.nan))
         except ValueError:
             self.n_lineas_malas += 1
             return
+        self.n_datos += 1
         ahora = self.get_clock().now().to_msg()
         self.publicar_tof(tof, ahora)
         self.integrar_odom(ms, izq, der, ahora)
+        if math.isfinite(yaw_imu) and math.isfinite(gz_imu):
+            if not self.imu_real:
+                self.imu_real = True
+                self.get_logger().info('IMU BMI270 detectada: /imu usa el giroscopio real')
+            self.publicar_imu(yaw_imu, gz_imu, ahora)
+        elif self.imu_real:
+            self.imu_real = False
+            self.get_logger().error('La IMU dejo de responder (yaw = nan)')
 
     # ---------- ToF ----------
     def publicar_tof(self, tof_mm, stamp):
@@ -216,16 +250,20 @@ class ColmibotHW(Node):
             t.transform.rotation = odom.pose.pose.orientation
             self.tf_pub.sendTransform(t)
 
-        if self.imu_desde_odom:
-            # Provisional: sin la BMI270, el rumbo sale de los encoders.
+        if self.imu_desde_odom and not self.imu_real:
+            # Sin la BMI270, el rumbo sale de los encoders.
             # Menos preciso en los giros (las llantas patinan).
-            imu = Imu()
-            imu.header.stamp = stamp
-            imu.header.frame_id = 'imu_link'
-            imu.orientation = odom.pose.pose.orientation
-            imu.angular_velocity.z = w
-            imu.linear_acceleration_covariance[0] = -1.0   # aceleracion no disponible
-            self.imu_pub.publish(imu)
+            self.publicar_imu(self.yaw, w, stamp)
+
+    def publicar_imu(self, yaw, gz, stamp):
+        imu = Imu()
+        imu.header.stamp = stamp
+        imu.header.frame_id = 'imu_link'
+        (imu.orientation.x, imu.orientation.y,
+         imu.orientation.z, imu.orientation.w) = quat_yaw(yaw)
+        imu.angular_velocity.z = gz
+        imu.linear_acceleration_covariance[0] = -1.0   # aceleracion no disponible
+        self.imu_pub.publish(imu)
 
     def detener(self):
         if self.ser is not None:

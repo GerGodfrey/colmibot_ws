@@ -3,8 +3,7 @@
 Mismas capas que colmibot_escenarioLab.launch.py, pero la capa de Ambiente
 (Gazebo + ros_gz_bridge + tof_to_range) se reemplaza por:
   - colmibot_hw: puente serial con el ESP32 (firmware/colmibot_esp32):
-    /cmd_vel -> motores; encoders -> /odom; ToF -> /tof/*/range;
-    /imu provisional calculada con la odometria (la BMI270 aun no esta conectada)
+    /cmd_vel -> motores; encoders -> /odom; ToF -> /tof/*/range; IMU -> /imu
   - v4l2_camera: Logitech C920 -> /camera/image_raw (+ camera_info)
   - robot_state_publisher: frames del robot (camara, ToF) desde el URDF
 Todos los nodos usan el reloj real (use_sim_time: false).
@@ -39,6 +38,10 @@ def generate_launch_description():
     aruco_config = os.path.join(pkg_desc, 'config', 'aruco_tracker.yaml')
 
     real = {'use_sim_time': False}
+    # El ToF derecho del robot real esta danado: safety_stop y mode_manager solo
+    # usan el central y el izquierdo (sin el, el robot no frena por la derecha).
+    tofs = {'sensors': ['center', 'left'], 'lateral_sensors': ['left']}
+    num = lambda c: PythonExpression(['float(', c, ')'])
     inspeccion = LaunchConfiguration('inspeccion')
     ver_cajas = IfCondition(PythonExpression([
         "'", inspeccion, "' == 'true' and '", LaunchConfiguration('ver_cajas'), "' == 'true'"]))
@@ -50,14 +53,18 @@ def generate_launch_description():
                               description='aruco_opencv + alinear_aruco en los puntos de control'),
         DeclareLaunchArgument('puerto', default_value='/dev/ttyUSB0',
                               description='Puerto serial del ESP32 (ls /dev/ttyUSB* /dev/ttyACM*)'),
-        DeclareLaunchArgument('ticks_por_vuelta', default_value='0.0',
-                              description='Pulsos por vuelta de la llanta (x4); sin el no hay /odom'),
+        DeclareLaunchArgument('ticks_por_vuelta', default_value='1920.0',
+                              description='Pulsos por vuelta de la llanta (x4): 64 CPR x 30:1'),
         DeclareLaunchArgument('separacion_llantas', default_value='0.174',
                               description='m, centro a centro (igual que en el firmware)'),
         DeclareLaunchArgument('camara', default_value='/dev/video0',
                               description='Dispositivo de la C920 (v4l2-ctl --list-devices)'),
         DeclareLaunchArgument('calibracion_camara', default_value='',
                               description='camera_info_url, p. ej. file:///home/<usuario>/c920.yaml'),
+        DeclareLaunchArgument('vel_min', default_value='0.12',
+                              description='m/s: velocidad minima de avance de la ruta'),
+        DeclareLaunchArgument('vel_max', default_value='0.15',
+                              description='m/s: velocidad maxima de avance de la ruta'),
         DeclareLaunchArgument('panel', default_value='false',
                               description='Panel de operador (solo si la Pi tiene pantalla)'),
         DeclareLaunchArgument('ver_cajas', default_value='false',
@@ -95,9 +102,14 @@ def generate_launch_description():
 
         # 3. Orquestadores
         Node(package='colmibot_inspect', executable='mode_manager',
-             output='screen', parameters=[real]),
+             output='screen', parameters=[real, tofs]),
         Node(package='colmibotbasics', executable='ruta_escenarioLab', output='screen',
-             parameters=[real, {'inspeccion_aruco': inspeccion}],
+             parameters=[real, {
+                 'inspeccion_aruco': inspeccion,
+                 # Como el panel al 80-100 % (0.12-0.15 m/s), que si mueve al robot
+                 'vel_lineal_min': num(LaunchConfiguration('vel_min')),
+                 'vel_lineal_max': num(LaunchConfiguration('vel_max')),
+                 'correccion_max': 0.20}],
              remappings=[('/cmd_vel', '/cmd_vel_auto')],
              condition=IfCondition(LaunchConfiguration('ruta'))),
         Node(package='colmibotbasics', executable='alinear_aruco', output='screen',
@@ -110,5 +122,5 @@ def generate_launch_description():
 
         # 4. Seguridad (unico publicador de /cmd_vel -> colmibot_hw -> ESP32)
         Node(package='colmibot_inspect', executable='safety_stop',
-             output='screen', parameters=[real]),
+             output='screen', parameters=[real, tofs]),
     ])

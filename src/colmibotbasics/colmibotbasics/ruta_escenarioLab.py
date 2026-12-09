@@ -85,6 +85,15 @@ class RutaEscenarioLab(Node):
         # Limite en segundos de reloj real (el timer no usa el reloj de la simulacion)
         self.timeout_inspeccion = self.declare_parameter('timeout_inspeccion', 300.0).value
         self.inspeccion_cli = self.create_client(Trigger, servicio)
+
+        # Velocidades de avance (m/s). Los valores por defecto son los de Gazebo.
+        # En el robot real colmibot_real.launch.py los sube: con menos de ~0.09 m/s
+        # los motores no tienen fuerza para avanzar (lazo abierto, sin PID).
+        self.vel_min = float(self.declare_parameter('vel_lineal_min', 0.10).value)
+        self.vel_max = float(self.declare_parameter('vel_lineal_max', 0.25).value)
+        # Correccion de rumbo al avanzar (rad/s). Mucha correccion frena la llanta
+        # de adentro y en el robot real esa llanta se queda sin fuerza.
+        self.correccion_max = float(self.declare_parameter('correccion_max', 0.35).value)
         self.create_subscription(String, topico_estado, self.inspeccion_callback, 10)
         self.inspeccion_aceptada = False
         self.contador_inspeccion = 0
@@ -257,8 +266,9 @@ class RutaEscenarioLab(Node):
                 if abs(error_angular) > 0.21:
                     self.estado = 'GIRAR'
                 else:
-                    cmd.linear.x = min(0.25, max(0.10, 0.55 * distancia))
-                    cmd.angular.z = max(min(1.5 * error_angular, 0.35), -0.35)
+                    cmd.linear.x = min(self.vel_max, max(self.vel_min, 0.55 * distancia))
+                    cmd.angular.z = max(min(1.5 * error_angular, self.correccion_max),
+                                        -self.correccion_max)
             else:
                 self.get_logger().info(
                     f'Waypoint {self.indice_wp + 1} alcanzado en ({self.x:.2f}, {self.y:.2f})'
