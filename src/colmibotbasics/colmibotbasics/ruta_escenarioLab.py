@@ -233,10 +233,10 @@ class RutaEscenarioLab(Node):
         error_angular = normalizar_angulo(angulo_deseado - self.yaw)
 
         if self.estado == 'GIRAR':
-            if abs(error_angular) > 0.025:  # Tolerancia ~1.4 grados con IMU
+            if abs(error_angular) > 0.05:  # Tolerancia ~2.9 grados con IMU fisica
                 vel_angular = max(min(1.4 * error_angular, 0.55), -0.55)
-                if abs(vel_angular) < 0.20:
-                    vel_angular = 0.20 if vel_angular > 0 else -0.20
+                if abs(vel_angular) < 0.45:
+                    vel_angular = 0.45 if vel_angular > 0 else -0.45
                 cmd.angular.z = vel_angular
             else:
                 self.estado = 'PAUSA'
@@ -273,10 +273,10 @@ class RutaEscenarioLab(Node):
             angulo_objetivo = math.atan2(obj_y - self.y, obj_x - self.x)
             error_obj = normalizar_angulo(angulo_objetivo - self.yaw)
 
-            if abs(error_obj) > 0.025:
+            if abs(error_obj) > 0.05:
                 vel_angular = max(min(1.4 * error_obj, 0.55), -0.55)
-                if abs(vel_angular) < 0.20:
-                    vel_angular = 0.20 if vel_angular > 0 else -0.20
+                if abs(vel_angular) < 0.45:
+                    vel_angular = 0.45 if vel_angular > 0 else -0.45
                 cmd.angular.z = vel_angular
             else:
                 if ticks_tarea > 0 and self.inspeccion_aruco:
